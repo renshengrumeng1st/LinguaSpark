@@ -17,12 +17,14 @@ from learning_assistant.pdf_controller import PdfTranslationController
 from learning_assistant.services.autostart import AutostartService
 from learning_assistant.services.dictionary import DictionaryRepository
 from learning_assistant.services.pdf_translation import QtPdfTranslationClient
+from learning_assistant.services.review_sync import ReviewSyncClient
 from learning_assistant.services.selection import GlobalHotkeyService, SelectionService
 from learning_assistant.services.speech import SpeechService
 from learning_assistant.storage.learning_repository import LearningRepository
 from learning_assistant.ui.main_window import MainWindow
 from learning_assistant.ui.mode_chooser import ModeChooser
 from learning_assistant.ui.pdf_reader_window import PdfReaderWindow
+from learning_assistant.ui.review_sync_dialog import ReviewSyncDialog
 from learning_assistant.ui.selection_popup import SelectionPopup
 from learning_assistant.ui.theme import apply_app_theme
 
@@ -113,6 +115,8 @@ class LearningAssistantApplication:
             self._create_pdf_window,
         )
         self._wire()
+        self.review_sync = ReviewSyncDialog(ReviewSyncClient(self.repository.sync, self.settings.secrets))
+        self.review_sync.updated.connect(self._learning_changed)
         self.tray = self._create_tray()
         self._refresh_review_action(self.repository.due_learning_count())
         self.review_timer = QTimer(self.qt)
@@ -206,12 +210,15 @@ class LearningAssistantApplication:
         self.review_action.triggered.connect(
             lambda: self._ensure_compact_window().open_review()
         )
+        sync_action = QAction("手机复习同步", menu)
+        sync_action.triggered.connect(self.review_sync.show)
         quit_action = QAction("退出", menu)
         quit_action.triggered.connect(self.quit)
         menu.addAction(compact_action)
         menu.addAction(pdf_action)
         menu.addSeparator()
         menu.addAction(self.review_action)
+        menu.addAction(sync_action)
         menu.addAction(settings_action)
         menu.addSeparator()
         menu.addAction(quit_action)
@@ -332,6 +339,7 @@ class LearningAssistantApplication:
             pdf_window.close_all_tabs()
         if self.pdf_client is not None:
             self.pdf_client.cancel()
+        self.review_sync.shutdown()
         self.speech.close()
         self.tray.hide()
         self.qt.quit()

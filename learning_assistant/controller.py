@@ -211,6 +211,7 @@ class LearningController(QObject):
         if self._active.kind == QueryKind.WORD:
             note = AiStudyNote.from_dict(structured)
             self._current_payload["ai_note"] = note.to_dict()
+            self._current_payload["ai_note_scope"] = "contextual" if self._active.context else "word_only"
             self.ai_note_ready.emit(note, cache_hit)
         else:
             result = SentenceResult.from_dict(structured)

@@ -1,0 +1,11 @@
+{
+  "name": "linguaspark-wechat-review",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "miniprogram-api-typings": "^5.0.0",
+    "typescript": "^5.9.0"
+  }
+}

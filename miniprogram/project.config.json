@@ -1,0 +1,12 @@
+{
+  "description": "LinguaSpark 手机复习",
+  "appid": "touristappid",
+  "compileType": "miniprogram",
+  "setting": {
+    "useCompilerPlugins": [
+      "typescript"
+    ],
+    "es6": true,
+    "minified": true
+  }
+}

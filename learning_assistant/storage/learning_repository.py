@@ -13,6 +13,8 @@ from typing import Any
 from learning_assistant.core.paths import app_data_dir
 from learning_assistant.domain.models import LearningItem, ReviewRating
 from learning_assistant.domain.pdf_models import PdfAnnotation, PdfTextSelection
+from learning_assistant.domain.review import ReviewSchedule, advance_review
+from learning_assistant.storage.review_sync import ReviewSyncStore, write_transaction
 
 
 PDF_ANNOTATION_COLORS = ("yellow", "green", "pink")
@@ -24,6 +26,8 @@ class LearningRepository:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         self._initialize()
+        self.sync = ReviewSyncStore(self)
+        self.sync.initialize()
 
     def _connection(self) -> sqlite3.Connection:
         connection = getattr(self._local, "connection", None)
@@ -288,24 +292,13 @@ class LearningRepository:
     ) -> bool:
         key = self.stable_key(query_kind, source_text.casefold())
         db = self._connection()
-        if db.execute("SELECT 1 FROM learning_items WHERE item_key = ?", (key,)).fetchone():
-            db.execute("DELETE FROM learning_items WHERE item_key = ?", (key,))
-            db.commit()
-            return False
-        timestamp = int(time.time()) if now is None else int(now)
-        db.execute(
-            """INSERT INTO learning_items(
-                item_key, source_text, query_kind, payload, context,
-                source_language, target_language, created_at, updated_at, due_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                key, source_text, query_kind, json.dumps(payload, ensure_ascii=False),
-                context[:2000], source_language, target_language,
-                timestamp, timestamp, timestamp,
-            ),
-        )
-        db.commit()
-        return True
+        with write_transaction(db):
+            if db.execute("SELECT 1 FROM learning_items WHERE item_key = ?", (key,)).fetchone():
+                self.sync.record_removal(key)
+                db.execute("DELETE FROM learning_items WHERE item_key = ?", (key,))
+                return False
+            return self._add_learning_item(source_text, query_kind, payload, context,
+                                           source_language, target_language, now)
 
     def is_learning_item(self, source_text: str, query_kind: str) -> bool:
         key = self.stable_key(query_kind, source_text.casefold())
@@ -324,6 +317,12 @@ class LearningRepository:
         now: int | None = None,
     ) -> bool:
         """Idempotent addition: preserve reviews and enrich missing PDF context."""
+        with write_transaction(self._connection()):
+            return self._add_learning_item(source_text, query_kind, payload, context,
+                                           source_language, target_language, now)
+
+    def _add_learning_item(self, source_text, query_kind, payload, context,
+                           source_language, target_language, now):
         key = self.stable_key(query_kind, source_text.casefold())
         timestamp = int(time.time()) if now is None else int(now)
         db = self._connection()
@@ -336,6 +335,7 @@ class LearningRepository:
              context[:2000], source_language, target_language, timestamp, timestamp, timestamp),
         )
         created = cursor.rowcount == 1
+        changed = created
         if not created and isinstance(payload.get("pdf_source"), dict):
             row = db.execute("SELECT * FROM learning_items WHERE item_key = ?", (key,)).fetchone()
             existing = self._learning_item(row)
@@ -350,15 +350,24 @@ class LearningRepository:
                     "UPDATE learning_items SET payload = ?, context = ?, updated_at = ? WHERE item_key = ?",
                     (json.dumps(merged, ensure_ascii=False), existing.context or context[:2000], timestamp, key),
                 )
-        db.commit()
+                changed = True
+        if changed:
+            self._record_sync_card(key)
         return created
+
+    def _record_sync_card(self, key):
+        row = self._connection().execute("SELECT * FROM learning_items WHERE item_key = ?", (key,)).fetchone()
+        self.sync.record_card(self._learning_item(row))
 
     def update_learning_payload(
         self, source_text: str, query_kind: str, payload: dict[str, Any]
     ) -> None:
         key = self.stable_key(query_kind, source_text.casefold())
-        row = self._connection().execute("SELECT * FROM learning_items WHERE item_key = ?", (key,)).fetchone()
-        if row:
+        db = self._connection()
+        with write_transaction(db):
+            row = db.execute("SELECT * FROM learning_items WHERE item_key = ?", (key,)).fetchone()
+            if row is None:
+                return
             previous = self._learning_item(row).payload
             if isinstance(previous.get("pdf_source"), dict):
                 payload = dict(payload)
@@ -367,11 +376,11 @@ class LearningRepository:
                 if not note.get("examples"):
                     note["examples"] = previous.get("ai_note", {}).get("examples", [])
                     payload["ai_note"] = note
-        self._connection().execute(
-            "UPDATE learning_items SET payload = ?, updated_at = ? WHERE item_key = ?",
-            (json.dumps(payload, ensure_ascii=False), int(time.time()), key),
-        )
-        self._connection().commit()
+            db.execute(
+                "UPDATE learning_items SET payload = ?, updated_at = ? WHERE item_key = ?",
+                (json.dumps(payload, ensure_ascii=False), int(time.time()), key),
+            )
+            self._record_sync_card(key)
 
     def due_learning_items(
         self, limit: int = 50, now: int | None = None
@@ -396,45 +405,37 @@ class LearningRepository:
         item_key: str,
         rating: ReviewRating | str,
         now: int | None = None,
+        *,
+        expected: LearningItem | None = None,
     ) -> LearningItem:
         rating = ReviewRating(rating)
         timestamp = int(time.time()) if now is None else int(now)
         db = self._connection()
-        row = db.execute("SELECT * FROM learning_items WHERE item_key = ?", (item_key,)).fetchone()
-        if not row:
-            raise KeyError(item_key)
-        current = self._learning_item(row)
-        streak = current.streak
-        lapses = current.lapses
-        if rating == ReviewRating.AGAIN:
-            interval_days = 0
-            due_at = timestamp + 10 * 60
-            streak = 0
-            lapses += 1
-        elif rating == ReviewRating.HARD:
-            interval_days = 1 if current.interval_days <= 0 else max(
-                1, round(current.interval_days * 1.5)
+        with write_transaction(db):
+            row = db.execute("SELECT * FROM learning_items WHERE item_key = ?", (item_key,)).fetchone()
+            if not row:
+                raise KeyError(item_key)
+            current = self._learning_item(row)
+            previous = ReviewSchedule.from_item(current)
+            if expected is not None and (current.due_at > timestamp or current.created_at != expected.created_at
+                                         or previous != ReviewSchedule.from_item(expected)):
+                raise KeyError(item_key)
+            schedule = advance_review(previous, rating, timestamp)
+            db.execute(
+                """UPDATE learning_items SET due_at = ?, interval_days = ?, streak = ?,
+                   lapses = ?, last_reviewed_at = ?, updated_at = ? WHERE item_key = ?""",
+                (schedule.due_at, schedule.interval_days, schedule.streak, schedule.lapses,
+                 timestamp, timestamp, item_key),
             )
-            due_at = timestamp + interval_days * 86400
-        else:
-            streak += 1
-            intervals = (3, 7, 14, 30, 60, 120)
-            interval_days = intervals[min(streak - 1, len(intervals) - 1)]
-            due_at = timestamp + interval_days * 86400
-        db.execute(
-            """UPDATE learning_items SET due_at = ?, interval_days = ?, streak = ?,
-               lapses = ?, last_reviewed_at = ?, updated_at = ? WHERE item_key = ?""",
-            (due_at, interval_days, streak, lapses, timestamp, timestamp, item_key),
-        )
-        db.execute(
-            """INSERT INTO review_logs(
-                item_key, rating, reviewed_at, previous_due_at, next_due_at, interval_days
-            ) VALUES (?, ?, ?, ?, ?, ?)""",
-            (item_key, rating.value, timestamp, current.due_at, due_at, interval_days),
-        )
-        db.commit()
-        updated = db.execute("SELECT * FROM learning_items WHERE item_key = ?", (item_key,)).fetchone()
-        return self._learning_item(updated)
+            log = db.execute(
+                """INSERT INTO review_logs(
+                    item_key, rating, reviewed_at, previous_due_at, next_due_at, interval_days
+                ) VALUES (?, ?, ?, ?, ?, ?)""",
+                (item_key, rating.value, timestamp, current.due_at, schedule.due_at, schedule.interval_days),
+            )
+            self.sync.record_review(item_key, rating.value, timestamp, log.lastrowid)
+            updated = db.execute("SELECT * FROM learning_items WHERE item_key = ?", (item_key,)).fetchone()
+            return self._learning_item(updated)
 
     def record_metric(
         self,

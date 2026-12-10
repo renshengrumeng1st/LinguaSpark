@@ -1,0 +1,115 @@
+.page {
+  padding: 42rpx 34rpx 80rpx;
+}
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20rpx;
+  margin-bottom: 34rpx;
+}
+.title {
+  font-size: 54rpx;
+  font-weight: 750;
+  letter-spacing: -1rpx;
+}
+.subheading {
+  margin-top: 8rpx;
+  color: #526681;
+  font-size: 27rpx;
+  line-height: 1.55;
+}
+.panel {
+  box-sizing: border-box;
+  background: #fff;
+  border: 1rpx solid #dbe6f3;
+  border-radius: 30rpx;
+  padding: 36rpx;
+}
+.quiet {
+  color: #234679;
+  background: #e2edfc;
+}
+.primary {
+  color: #fff;
+  background: #244b8f;
+}
+.pair {
+  margin-bottom: 24rpx;
+  padding: 28rpx;
+}
+.pair-label, .card-label {
+  color: #345578;
+  font-size: 25rpx;
+  font-weight: 650;
+}
+.pair-input {
+  margin: 14rpx 0 22rpx;
+  padding: 20rpx;
+  border-radius: 14rpx;
+  background: #f0f5fb;
+  font-size: 25rpx;
+}
+.pair-actions, .rating {
+  display: flex;
+  gap: 12rpx;
+}
+.pair-button, .grade {
+  flex: 1;
+  padding: 0 8rpx;
+}
+.notice {
+  margin: 0 0 22rpx;
+  padding: 16rpx 22rpx;
+  border-radius: 14rpx;
+  background: #e2edfc;
+  color: #234679;
+  font-size: 26rpx;
+}
+.error {
+  background: #faeae7;
+  color: #813023;
+}
+.prompt {
+  display: block;
+  min-height: 120rpx;
+  margin: 32rpx 0;
+  font-size: 45rpx;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: break-word;
+}
+.answer {
+  margin-bottom: 32rpx;
+  padding-top: 26rpx;
+  border-top: 1rpx solid #dbe6f3;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.reveal {
+  width: 100%;
+}
+.again {
+  background: #faeae7;
+  color: #813023;
+}
+.hard {
+  background: #fff0d5;
+  color: #745414;
+}
+.good {
+  background: #def3e9;
+  color: #155842;
+}
+.empty {
+  text-align: center;
+  padding: 42rpx 32rpx;
+}
+.empty-title {
+  font-size: 36rpx;
+  font-weight: 700;
+}
+.refresh {
+  margin-top: 28rpx;
+}
