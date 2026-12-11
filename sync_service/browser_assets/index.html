@@ -23,7 +23,7 @@
     <p id="status" role="status" hidden></p>
     <p id="error" role="alert" hidden></p>
 
-    <form id="login" class="surface login">
+    <form id="login" method="post" class="surface login">
       <h2>进入复习</h2>
       <label for="access">网页访问密钥</label>
       <input id="access" type="password" name="access" required maxlength="256" autocomplete="current-password">
@@ -34,7 +34,7 @@
       <h2>配对电脑</h2>
       <p>在电脑托盘打开「手机复习同步」，填入这个地址并生成配对码。</p>
       <code id="sync-address"></code>
-      <form id="pair-form">
+      <form id="pair-form" method="post">
         <label for="pair-code">电脑配对码</label>
         <div class="pair-input">
           <input id="pair-code" name="pair-code" autocapitalize="none" autocomplete="off" spellcheck="false"
