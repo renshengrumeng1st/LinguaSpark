@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>今日复习 · LinguaSpark</title>
+  <link rel="stylesheet" href="./review.css">
+  <script defer src="./review.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="header">
+      <div>
+        <span class="brand">LinguaSpark</span>
+        <h1>今日复习</h1>
+      </div>
+      <div class="actions" id="toolbar" hidden>
+        <button class="quiet" id="pair-toggle" aria-expanded="false" aria-controls="pairing">电脑配对</button>
+        <button class="text" id="signout">退出</button>
+      </div>
+    </header>
+
+    <p id="status" role="status" hidden></p>
+    <p id="error" role="alert" hidden></p>
+
+    <form id="login" class="surface login">
+      <h2>进入复习</h2>
+      <label for="access">网页访问密钥</label>
+      <input id="access" type="password" name="access" required maxlength="256" autocomplete="current-password">
+      <button class="primary" type="submit">进入</button>
+    </form>
+
+    <section id="pairing" class="surface pairing" hidden>
+      <h2>配对电脑</h2>
+      <p>在电脑托盘打开「手机复习同步」，填入这个地址并生成配对码。</p>
+      <code id="sync-address"></code>
+      <form id="pair-form">
+        <label for="pair-code">电脑配对码</label>
+        <div class="pair-input">
+          <input id="pair-code" name="pair-code" autocapitalize="none" autocomplete="off" spellcheck="false"
+                 pattern="[0-9a-fA-F]{12}" minlength="12" maxlength="12" required>
+          <button class="primary" type="submit">确认配对</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="queue" hidden>
+      <div class="queue-heading">
+        <p id="total"></p>
+        <button class="text" id="refresh">刷新</button>
+      </div>
+      <section id="card" class="surface flashcard" aria-labelledby="front" hidden>
+        <p class="mode" id="mode"></p>
+        <h2 id="front" tabindex="-1"></h2>
+        <p class="answer" id="answer" tabindex="-1" hidden></p>
+        <button class="primary reveal" id="reveal">显示答案</button>
+        <div class="ratings" id="ratings" hidden>
+          <button type="button" class="again" data-rating="again">不记得</button>
+          <button type="button" class="hard" data-rating="hard">模糊</button>
+          <button type="button" class="good" data-rating="good">记得</button>
+        </div>
+      </section>
+      <section id="empty" class="surface empty" hidden>
+        <h2>当前没有到期词卡</h2>
+        <p>首次使用请先配对电脑，等待词卡同步后再刷新。</p>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

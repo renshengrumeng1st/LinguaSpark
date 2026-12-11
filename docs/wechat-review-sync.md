@@ -31,6 +31,20 @@ python -m uvicorn sync_service.app:create_production_app --factory --host 127.0.
 - 服务端以操作编号去重。同一轮卡片在两端都被评过时，先被服务端接收的有效评分决定下次复习时间。桌面更新本地排期并清理未被接受的临时评分记录。
 - 小程序「暂停电脑同步」会撤销该桌面凭证，已同步卡片仍可继续复习。请备份桌面学习数据库与云数据库，首版的重新配对面向同一份桌面词库。
 
+## 用网页先验证
+
+网页验证版和微信小程序使用相同的配对、到期查询、评分和同步接口。网页入口用单独生成的访问密钥登录。部署时为预览建立独立数据库，启动 `sync_service.browser:create_deployed_browser_app` 工厂，并在服务端设置 `LINGUASPARK_BROWSER_ACCESS_KEY`（至少 32 字符）。数据库环境变量与 Alembic 迁移命令沿用上文。反向代理可挂载在 `/linguaspark/`，转发时移除这一段路径。
+
+桌面验证请用独立数据目录，因为同一份桌面词库只绑定一个同步服务与账户。从开发分支的工作树运行以下命令，将 Python 路径换成该项目现有的虚拟环境。这个变量只需为验证进程设置。
+
+```powershell
+$env:LINGUASPARK_DATA_DIR = Join-Path $env:LOCALAPPDATA 'LinguaSpark-WebPreview'
+& 'C:/path/to/project/.venv/Scripts/python.exe' main.py
+Remove-Item Env:LINGUASPARK_DATA_DIR
+```
+
+先在验证版电脑端加入几个词，再打开系统托盘「手机复习同步」，输入网页上显示的同步地址。生成配对码后，在网页的「电脑配对」中输入并确认。回到电脑点击「完成绑定」，同步后刷新网页即可开始评分。
+
 ## 开发验证
 
 ```powershell

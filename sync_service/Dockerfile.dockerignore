@@ -7,6 +7,10 @@
 !sync_service/*.py
 !sync_service/requirements.txt
 !sync_service/alembic.ini
+!sync_service/browser_assets/
+!sync_service/browser_assets/*.html
+!sync_service/browser_assets/*.css
+!sync_service/browser_assets/*.js
 !sync_service/migrations/
 !sync_service/migrations/env.py
 !sync_service/migrations/script.py.mako

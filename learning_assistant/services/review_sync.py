@@ -1,5 +1,6 @@
 """HTTP client for the optional desktop-to-WeChat review service."""
 
+import re
 from urllib.parse import urlsplit
 
 import requests
@@ -22,7 +23,8 @@ def sync_origin(value: str) -> str:
     except ValueError:
         raise ValueError("请输入有效的同步服务地址。") from None
     loopback = url.hostname in {"localhost", "127.0.0.1", "::1"}
-    if (not url.hostname or url.username or url.password or url.path or url.query or url.fragment
+    valid_path = not url.path or re.fullmatch(r"(?:/[a-zA-Z0-9_-]+)+", url.path)
+    if (not url.hostname or url.username or url.password or not valid_path or url.query or url.fragment
             or (url.scheme != "https" and not (loopback and url.scheme == "http"))):
         raise ValueError("请输入 HTTPS 同步服务地址。开发时可使用本机 HTTP 地址。")
     return value

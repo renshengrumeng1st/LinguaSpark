@@ -17,7 +17,10 @@ def app_data_dir() -> Path:
     # QStandardPaths.AppDataLocation changes depending on whether QApplication
     # already has its organization/application names. Keep one stable location
     # for CLI migrations, tests, the packaged app, and normal desktop startup.
-    if os.name == "nt" and os.environ.get("APPDATA"):
+    override = os.environ.get("LINGUASPARK_DATA_DIR")
+    if override:
+        path = Path(override).expanduser()
+    elif os.name == "nt" and os.environ.get("APPDATA"):
         path = Path(os.environ["APPDATA"]) / APP_NAME
     else:
         path = Path.home() / ".linguaspark"
