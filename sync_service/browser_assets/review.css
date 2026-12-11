@@ -25,7 +25,7 @@ body { margin: 0; }
   font-size: .875rem;
   letter-spacing: .035em;
 }
-h1, h2, p { margin: 0; }
+h1, h2, h3, p { margin: 0; }
 h1 {
   font-size: clamp(2.1rem, 7vw, 3.25rem);
   font-weight: 760;
@@ -73,6 +73,21 @@ input {
 .pairing code { overflow-wrap: anywhere; font-size: .95rem; color: #24534f; }
 .pair-input { margin-top: .35rem; }
 .pair-input button { flex: none; }
+.pair-check {
+  display: grid;
+  gap: .65rem;
+  padding: .85rem;
+  background: #eff7f4;
+  border: 1px solid #cee2df;
+  border-radius: .7rem;
+}
+.pair-check .actions { flex-wrap: wrap; }
+.pair-check .verification-code {
+  color: #175c55;
+  font: 700 1.75rem/1.3 ui-monospace, monospace;
+  letter-spacing: .17em;
+  user-select: all;
+}
 .queue-heading { color: #365958; margin-bottom: .55rem; }
 .flashcard { min-height: 18rem; display: flex; flex-direction: column; }
 .mode { color: #396963; font-size: .92rem; font-weight: 680; }

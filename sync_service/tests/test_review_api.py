@@ -23,12 +23,13 @@ def test_http_pair_sync_and_duplicate_reviews(tmp_path):
         install_id = local.sync.installation_id()
         pair = client.post("/v1/pairs", json={"installation_id": install_id}).json()
         abandoned = client.post("/v1/pairs", json={"installation_id": str(uuid4())}).json()
-        assert client.post("/v1/pairs/claim", headers=phone, json={"code": abandoned["code"]}).status_code == 204
-        assert client.post("/v1/pairs/claim", headers=phone, json={"code": pair["code"]}).status_code == 204
-        assert client.post("/v1/pairs/claim", headers=phone, json={"code": pair["code"]}).status_code == 204
+        assert client.post("/v1/pairs/claim", headers=phone, json={"code": abandoned["code"]}).status_code == 200
+        claim = client.post("/v1/pairs/claim", headers=phone, json={"code": pair["code"]}).raise_for_status().json()
+        assert client.post("/v1/pairs/claim", headers=phone, json={"code": pair["code"]}).json() == claim
         assert client.post("/v1/pairs/claim", headers=other, json={"code": pair["code"]}).status_code == 409
         desktop = {"Authorization": f"Bearer {pair['secret']}"}
-        profile = client.post("/v1/pairs/finish", headers=desktop).json()["profile_id"]
+        profile = client.post("/v1/pairs/finish", headers=desktop,
+                              json={"verification_code": claim["verification_code"]}).json()["profile_id"]
         local.sync.activate(profile, "https://sync.example")
         operations = local.sync.pending()
 

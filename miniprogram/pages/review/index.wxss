@@ -54,6 +54,25 @@
   display: flex;
   gap: 12rpx;
 }
+.pair-verification {
+  margin-top: 20rpx;
+  padding: 20rpx 24rpx;
+  border-radius: 14rpx;
+  background: #f0f5fb;
+  color: #234679;
+  font-size: 26rpx;
+}
+.verification-code {
+  display: block;
+  margin: 4rpx 0 10rpx;
+  font-family: monospace;
+  font-size: 48rpx;
+  font-weight: 700;
+  letter-spacing: 8rpx;
+}
+.revoke-button {
+  margin-top: 16rpx;
+}
 .pair-button, .grade {
   flex: 1;
   padding: 0 8rpx;

@@ -9,11 +9,18 @@
 
   <view wx:if="{{showPair}}" class="panel pair">
     <view class="pair-label">电脑配对码</view>
-    <input class="pair-input" maxlength="12" value="{{code}}" bindinput="inputCode" placeholder="输入电脑托盘里显示的 12 位配对码" />
+    <input class="pair-input" maxlength="12" value="{{code}}" bindinput="inputCode" disabled="{{busy}}" placeholder="输入电脑上显示的 12 位配对码" />
     <view class="pair-actions">
       <button class="primary pair-button" bindtap="pair" disabled="{{busy || code.length !== 12}}">确认配对</button>
-      <button class="quiet" bindtap="revoke" disabled="{{busy}}">暂停电脑同步</button>
+      <button class="quiet pair-button" bindtap="scanPair" disabled="{{busy}}">扫描二维码</button>
     </view>
+    <view wx:if="{{verificationCode}}" class="pair-verification">
+      <view class="pair-label">六位核对码</view>
+      <text class="verification-code" selectable="true">{{verificationCode}}</text>
+      <view>先在电脑端查看，两边一致时，把手机上的核对码输入电脑并完成绑定。</view>
+      <view wx:if="{{restorePair}}">绑定后会恢复云端词卡和复习排期。</view>
+    </view>
+    <button class="quiet revoke-button" bindtap="revoke" disabled="{{busy}}">暂停电脑同步</button>
   </view>
 
   <view wx:if="{{error}}" class="notice error" role="alert">{{error}}</view>

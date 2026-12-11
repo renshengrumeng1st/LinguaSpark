@@ -25,6 +25,7 @@
 
     <form id="login" method="post" class="surface login">
       <h2>进入复习</h2>
+      <p id="pair-link-notice" hidden>已读取配对码，登录后可以继续。</p>
       <label for="access">网页访问密钥</label>
       <input id="access" type="password" name="access" required maxlength="256" autocomplete="current-password">
       <button class="primary" type="submit">进入</button>
@@ -32,7 +33,7 @@
 
     <section id="pairing" class="surface pairing" hidden>
       <h2>配对电脑</h2>
-      <p>在电脑托盘打开「手机复习同步」，填入这个地址并生成配对码。</p>
+      <p>在电脑托盘打开「手机复习同步」，填入这个地址并生成配对码，用手机相机扫描二维码或手动输入。</p>
       <code id="sync-address"></code>
       <form id="pair-form" method="post">
         <label for="pair-code">电脑配对码</label>
@@ -42,6 +43,20 @@
           <button class="primary" type="submit">确认配对</button>
         </div>
       </form>
+      <section id="confirm-replace" class="pair-check" aria-labelledby="replace-heading" hidden>
+        <h3 id="replace-heading">更换同步电脑</h3>
+        <p>完成绑定后，旧电脑将断开。云端词卡和复习进度会保留。</p>
+        <div class="actions">
+          <button type="button" class="primary" id="approve-replace">确认换机</button>
+          <button type="button" class="quiet" id="cancel-replace">取消换机</button>
+        </div>
+      </section>
+      <section id="pair-verification" class="pair-check" aria-labelledby="verification-heading" aria-live="polite" hidden>
+        <h3 id="verification-heading">六位核对码</h3>
+        <p id="verification-code" class="verification-code"></p>
+        <p>先在电脑端查看，两边一致时，把手机上的核对码输入电脑并完成绑定。</p>
+        <p id="restore-pair" hidden>绑定后会恢复云端词卡和复习排期。</p>
+      </section>
     </section>
 
     <section id="queue" hidden>

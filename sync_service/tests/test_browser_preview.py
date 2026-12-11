@@ -38,9 +38,10 @@ def test_preview_prefixed_route_pairs_and_reviews_existing_words(tmp_path):
             repo = LearningRepository(tmp_path / "local.sqlite3")
             repo.add_learning_item("redwood", "word", {"dictionary": {"translations": ["红杉"]}}, now=100)
             pair = post("pairs", {"installation_id": repo.sync.installation_id()}).raise_for_status().json()
-            assert post("pairs/claim", {"code": pair["code"]}, mobile).status_code == 204
+            claim = post("pairs/claim", {"code": pair["code"]}, mobile).raise_for_status().json()
             desktop = {"Authorization": "Bearer " + pair["secret"]}
-            profile = post("pairs/finish", None, desktop).raise_for_status().json()["profile_id"]
+            profile = post("pairs/finish", {"verification_code": claim["verification_code"]},
+                           desktop).raise_for_status().json()["profile_id"]
             repo.sync.activate(profile, origin)
             pushed = post("sync", {"operations": repo.sync.pending(), "cursor": 0}, desktop).raise_for_status()
             repo.sync.accept(pushed.json())

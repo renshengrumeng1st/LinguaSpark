@@ -22,9 +22,10 @@ def test_concurrent_phone_desktop_updates_only_one_round(tmp_path):
             local = LearningRepository(tmp_path / "learning.sqlite3")
             local.add_learning_item("book", "word", {}, now=100)
             pair = client.post("/v1/pairs", json={"installation_id": local.sync.installation_id()}).json()
-            assert client.post("/v1/pairs/claim", json={"code": pair["code"]}, headers=phone).status_code == 204
+            claim = client.post("/v1/pairs/claim", json={"code": pair["code"]}, headers=phone).raise_for_status().json()
             desktop = {"Authorization": "Bearer " + pair["secret"]}
-            profile = client.post("/v1/pairs/finish", headers=desktop).json()["profile_id"]
+            profile = client.post("/v1/pairs/finish", headers=desktop,
+                                  json={"verification_code": claim["verification_code"]}).json()["profile_id"]
             local.sync.activate(profile, "https://sync.example")
             bootstrap = client.post("/v1/sync", json={"cursor": 0, "operations": local.sync.pending()}, headers=desktop)
             local.sync.accept(bootstrap.json())

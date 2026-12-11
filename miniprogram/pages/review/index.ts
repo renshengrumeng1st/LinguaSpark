@@ -1,4 +1,6 @@
 import { reviewRequest } from "../../api";
+import { apiOrigin } from "../../config";
+import { scannedPairCode } from "../../pairing";
 
 interface Card {
   instance_id: string;
@@ -18,6 +20,15 @@ interface ReviewResponse {
   state: { schedule: { due_at: number } | null } | null;
 }
 
+interface PairIntent {
+  mode: "bind" | "restore";
+  replaces_desktop: boolean;
+}
+
+interface PairClaim extends PairIntent {
+  verification_code: string;
+}
+
 type Rating = "again" | "hard" | "good";
 
 function errorMessage(error: unknown): string {
@@ -33,6 +44,8 @@ Page({
     loaded: false,
     showPair: false,
     code: "",
+    verificationCode: "",
+    restorePair: false,
     feedback: "",
     error: "",
     retry: "" as Rating | "",
@@ -110,15 +123,60 @@ Page({
   },
 
   inputCode(event: WechatMiniprogram.Input) {
-    this.setData({ code: event.detail.value.trim() });
+    this.setData({ code: event.detail.value.trim(), verificationCode: "", error: "" });
+  },
+
+  async scanPair() {
+    if (this.data.busy) return;
+    this.setData({ busy: true, error: "" });
+    try {
+      const scanned = await wx.scanCode({ onlyFromCamera: true, scanType: ["qrCode"] });
+      const code = scannedPairCode(scanned.result, apiOrigin);
+      if (!code) {
+        this.setData({ error: "请扫描与当前同步服务地址一致的配对二维码。" });
+        return;
+      }
+      this.setData({ code, showPair: true, verificationCode: "" });
+    } catch (error) {
+      const message = error && typeof error === "object" && "errMsg" in error ? String(error.errMsg) : "";
+      if (!/\bcancel\b/i.test(message)) {
+        this.setData({ error: "暂时无法扫码，可以手动输入电脑上的配对码。" });
+      }
+    } finally {
+      this.setData({ busy: false });
+    }
   },
 
   async pair() {
-    if (this.data.busy || !/^[0-9a-fA-F]{12}$/.test(this.data.code)) return;
-    this.setData({ busy: true, error: "", feedback: "" });
+    if (this.data.busy) return;
+    const code = this.data.code.toLowerCase();
+    if (!/^[0-9a-f]{12}$/.test(code)) {
+      this.setData({ error: "请输入电脑上的 12 位配对码。" });
+      return;
+    }
+    this.setData({ busy: true, error: "", feedback: "", verificationCode: "" });
     try {
-      await reviewRequest("/v1/pairs/claim", "POST", { code: this.data.code });
-      this.setData({ code: "", showPair: false, feedback: "配对已确认，请在电脑上点击「完成绑定」。" });
+      const intent = await reviewRequest<PairIntent>("/v1/pairs/inspect", "POST", { code });
+      if (intent.replaces_desktop) {
+        const { confirm } = await wx.showModal({
+          title: "更换同步电脑",
+          content: "完成绑定后，旧电脑将断开。云端词卡和复习进度会保留。",
+          confirmText: "确认换机",
+        });
+        if (!confirm) return;
+      }
+      const claim = await reviewRequest<PairClaim>("/v1/pairs/claim", "POST", {
+        code, confirm_replace: intent.replaces_desktop,
+      });
+      if (!/^\d{6}$/.test(claim.verification_code)) {
+        throw new Error("同步服务未返回有效的核对码，请重试。");
+      }
+      this.setData({
+        code: "",
+        showPair: true,
+        verificationCode: claim.verification_code,
+        restorePair: claim.mode === "restore",
+      });
     } catch (error) {
       this.setData({ error: errorMessage(error) });
     } finally {
@@ -136,7 +194,7 @@ Page({
     this.setData({ busy: true, error: "", feedback: "" });
     try {
       await reviewRequest("/v1/desktop", "DELETE");
-      this.setData({ feedback: "已暂停电脑同步。", showPair: false });
+      this.setData({ feedback: "已暂停电脑同步。", showPair: false, verificationCode: "" });
     } catch (error) {
       this.setData({ error: errorMessage(error) });
     } finally {

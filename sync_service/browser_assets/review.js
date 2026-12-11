@@ -3,12 +3,14 @@
 const byId = (id) => document.getElementById(id);
 const buttons = Array.from(document.querySelectorAll("[data-rating]"));
 const sessionKey = "linguaspark.browser.session";
+const pairLinkKey = "linguaspark.browser.pair-link";
 let token = sessionStorage.getItem(sessionKey);
 let current = null;
 let revealed = false;
 let retry = null;
 let busy = false;
 let total = null;
+let pendingReplacement = null;
 
 function notice(id, message = "") {
   const element = byId(id);
@@ -18,6 +20,7 @@ function notice(id, message = "") {
 
 function render() {
   byId("login").hidden = Boolean(token);
+  byId("pair-link-notice").hidden = !sessionStorage.getItem(pairLinkKey);
   byId("toolbar").hidden = !token;
   if (!token) showPairing(false);
   byId("queue").hidden = !token;
@@ -32,6 +35,7 @@ function render() {
   byId("answer").hidden = !revealed;
   byId("ratings").hidden = !revealed;
   byId("reveal").hidden = revealed;
+  byId("pair-code").disabled = busy;
   for (const button of document.querySelectorAll("button")) {
     button.disabled = busy || Boolean(button.dataset.rating && retry && button.dataset.rating !== retry);
   }
@@ -42,7 +46,29 @@ function showPairing(open) {
   byId("pair-toggle").setAttribute("aria-expanded", String(open));
 }
 
+function resetPairDetails() {
+  pendingReplacement = null;
+  byId("confirm-replace").hidden = true;
+  byId("pair-verification").hidden = true;
+  byId("verification-code").textContent = "";
+}
+
+function loadPairLink() {
+  const incoming = /^#pair=([0-9a-f]{12})$/i.exec(location.hash);
+  if (incoming) {
+    sessionStorage.setItem(pairLinkKey, incoming[1].toLowerCase());
+    history.replaceState(history.state, "", location.pathname + location.search);
+  }
+  const code = sessionStorage.getItem(pairLinkKey);
+  if (/^[0-9a-f]{12}$/.test(code || "")) {
+    resetPairDetails();
+    byId("pair-code").value = code;
+    if (token) showPairing(true);
+  }
+}
+
 function clearSession() {
+  resetPairDetails();
   token = null;
   sessionStorage.removeItem(sessionKey);
   current = null;
@@ -96,6 +122,19 @@ async function loadQueue() {
   retry = null;
 }
 
+async function claimPair(code, confirmReplace) {
+  const claim = await request("pairs/claim", { code, confirm_replace: confirmReplace });
+  if (!/^\d{6}$/.test(claim?.verification_code || "")) {
+    throw new Error("同步服务未返回有效的核对码，请重试。");
+  }
+  resetPairDetails();
+  sessionStorage.removeItem(pairLinkKey);
+  byId("pair-code").value = "";
+  byId("verification-code").textContent = claim.verification_code;
+  byId("restore-pair").hidden = claim.mode !== "restore";
+  byId("pair-verification").hidden = false;
+}
+
 byId("sync-address").textContent = new URL("./", location.href).href.replace(/\/$/, "");
 byId("login").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -104,6 +143,7 @@ byId("login").addEventListener("submit", (event) => {
     token = (await request("login", { code: key.value.trim() })).token;
     key.value = "";
     sessionStorage.setItem(sessionKey, token);
+    loadPairLink();
     await loadQueue();
   });
 });
@@ -112,17 +152,37 @@ byId("pair-toggle").addEventListener("click", () => {
   showPairing(open);
   if (open) byId("pair-code").focus();
 });
+byId("pair-code").addEventListener("input", () => {
+  sessionStorage.removeItem(pairLinkKey);
+  resetPairDetails();
+});
 byId("pair-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  const code = byId("pair-code").value.trim().toLowerCase();
+  if (!/^[0-9a-f]{12}$/.test(code)) return;
   void perform(async () => {
-    const field = byId("pair-code");
-    await request("pairs/claim", { code: field.value.trim() });
-    field.value = "";
-    showPairing(false);
-    notice("status", "配对已确认。请在电脑上点击「完成绑定」，同步后回到这里刷新。");
+    notice("status");
+    resetPairDetails();
+    const intent = await request("pairs/inspect", { code });
+    if (intent.replaces_desktop) {
+      pendingReplacement = code;
+      byId("confirm-replace").hidden = false;
+    } else {
+      await claimPair(code, false);
+    }
   });
 });
+byId("approve-replace").addEventListener("click", () => {
+  const code = pendingReplacement;
+  if (code) void perform(() => claimPair(code, true));
+});
+byId("cancel-replace").addEventListener("click", () => {
+  resetPairDetails();
+  byId("pair-code").focus();
+});
 byId("signout").addEventListener("click", () => {
+  sessionStorage.removeItem(pairLinkKey);
+  byId("pair-code").value = "";
   clearSession();
   notice("status");
   notice("error");
@@ -160,5 +220,12 @@ for (const button of buttons) {
     });
   });
 }
+window.addEventListener("hashchange", () => {
+  if (!busy) {
+    loadPairLink();
+    render();
+  }
+});
+loadPairLink();
 render();
 if (token) void perform(loadQueue);

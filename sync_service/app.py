@@ -12,11 +12,16 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 
-from sync_service.protocol import Claim, Exchange, Login, Pair, Rating
+from sync_service.protocol import AddressProof, Claim, Exchange, FinishPair, Login, Pair, PairCode, Rating, Restore
 from sync_service.store import ReviewStore, StoreError
 
 
-def create_app(engine, resolve_wechat_code, *, now=time.time) -> FastAPI:
+def configured_origins() -> tuple[str, ...]:
+    return tuple(value.strip() for value in os.getenv("LINGUASPARK_SYNC_ORIGINS", "").split(",") if value.strip())
+
+
+def create_app(engine, resolve_wechat_code, *, now=time.time, allowed_origins=()) -> FastAPI:
+    origins = frozenset(allowed_origins)
     app = FastAPI(title="LinguaSpark 复习同步", docs_url=None, redoc_url=None, openapi_url=None)
     bearer = HTTPBearer(auto_error=False)
 
@@ -44,23 +49,33 @@ def create_app(engine, resolve_wechat_code, *, now=time.time) -> FastAPI:
     @app.post("/v1/pairs")
     def pair(message: Pair):
         with engine.begin() as db:
-            return ReviewStore(db, int(now())).start_pair(str(message.installation_id))
+            return ReviewStore(db, int(now())).start_pair(str(message.installation_id), message.mode)
 
-    @app.post("/v1/pairs/claim", status_code=204)
+    @app.post("/v1/pairs/inspect")
+    def inspect_pair(message: PairCode, credential: str = Depends(token)):
+        with engine.begin() as db:
+            store = ReviewStore(db, int(now()))
+            return store.inspect_pair(store.phone(credential), message.code)
+
+    @app.post("/v1/pairs/claim")
     def claim(message: Claim, credential: str = Depends(token)):
-        try:
-            with engine.begin() as db:
-                store = ReviewStore(db, int(now()))
-                store.claim(store.phone(credential), message.code)
-        except IntegrityError as exc:
-            raise StoreError(409, "此桌面词库已经关联到微信账户") from exc
-        return Response(status_code=204)
+        with engine.begin() as db:
+            store = ReviewStore(db, int(now()))
+            return store.claim(store.phone(credential), message.code, message.confirm_replace)
+
+    @app.post("/v1/pairs/status")
+    def pair_status(credential: str = Depends(token)):
+        with engine.begin() as db:
+            return ReviewStore(db, int(now())).pair_status(credential)
 
     @app.post("/v1/pairs/finish")
-    def finish(credential: str = Depends(token)):
+    def finish(message: FinishPair, credential: str = Depends(token)):
         try:
             with engine.begin() as db:
-                return {"profile_id": ReviewStore(db, int(now())).finish_pair(credential)}
+                profile = str(message.expected_profile_id) if message.expected_profile_id else None
+                return {"profile_id": ReviewStore(db, int(now())).finish_pair(
+                    credential, message.verification_code, profile
+                )}
         except IntegrityError as exc:
             raise StoreError(409, "此桌面词库已经关联到微信账户") from exc
 
@@ -70,6 +85,21 @@ def create_app(engine, resolve_wechat_code, *, now=time.time) -> FastAPI:
             store = ReviewStore(db, int(now()))
             store.revoke_desktop(store.phone(credential))
         return Response(status_code=204)
+
+    @app.post("/v1/desktop/address-proof")
+    def address_proof(message: AddressProof):
+        if message.origin not in origins:
+            raise StoreError(403, "服务未授权此同步地址")
+        with engine.begin() as db:
+            return {"proof": ReviewStore(db, int(now())).address_proof(
+                str(message.profile_id), str(message.installation_id), message.origin, message.nonce
+            )}
+
+    @app.post("/v1/desktop/restore")
+    def restore(message: Restore, credential: str = Depends(token)):
+        with engine.begin() as db:
+            store = ReviewStore(db, int(now()))
+            return store.restore(store.desktop(credential), str(message.after) if message.after else None)
 
     @app.post("/v1/sync")
     def sync(message: Exchange, credential: str = Depends(token)):
@@ -122,4 +152,4 @@ def create_production_app() -> FastAPI:
             raise StoreError(401, "微信登录未成功，请重试")
         return openid
 
-    return create_app(create_engine(url, pool_pre_ping=True), resolve)
+    return create_app(create_engine(url, pool_pre_ping=True), resolve, allowed_origins=configured_origins())

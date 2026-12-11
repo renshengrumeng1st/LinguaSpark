@@ -71,10 +71,31 @@ class Exchange(Message):
 
 class Pair(Message):
     installation_id: UUID
+    mode: Literal["bind", "restore"] = "bind"
 
 
-class Claim(Message):
+class PairCode(Message):
     code: str = Field(pattern=r"^[0-9a-fA-F]{12}$")
+
+
+class Claim(PairCode):
+    confirm_replace: bool = Field(default=False, strict=True)
+
+
+class FinishPair(Message):
+    verification_code: str = Field(pattern=r"^[0-9]{6}$")
+    expected_profile_id: UUID | None = None
+
+
+class AddressProof(Message):
+    profile_id: UUID
+    installation_id: UUID
+    origin: str = Field(min_length=1, max_length=2048)
+    nonce: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class Restore(Message):
+    after: UUID | None = None
 
 
 class Login(Message):

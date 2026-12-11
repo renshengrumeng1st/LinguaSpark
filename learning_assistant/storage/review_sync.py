@@ -30,7 +30,9 @@ class ReviewSyncStore:
                 installation_id TEXT NOT NULL,
                 profile_id TEXT,
                 origin TEXT,
-                cursor INTEGER NOT NULL DEFAULT 0
+                cursor INTEGER NOT NULL DEFAULT 0,
+                restoring INTEGER NOT NULL DEFAULT 0,
+                restore_after TEXT
             );
             CREATE TABLE IF NOT EXISTS review_sync_cards (
                 item_key TEXT PRIMARY KEY REFERENCES learning_items(item_key) ON DELETE CASCADE,
@@ -48,6 +50,13 @@ class ReviewSyncStore:
             CREATE INDEX IF NOT EXISTS idx_review_sync_pending_card
                 ON review_sync_outbox(instance_id);
         """)
+        # Existing desktop databases predate paginated cloud recovery.
+        with write_transaction(self.db):
+            columns = {column["name"] for column in self.db.execute("PRAGMA table_info(review_sync_config)")}
+            if "restoring" not in columns:
+                self.db.execute("ALTER TABLE review_sync_config ADD COLUMN restoring INTEGER NOT NULL DEFAULT 0")
+            if "restore_after" not in columns:
+                self.db.execute("ALTER TABLE review_sync_config ADD COLUMN restore_after TEXT")
 
     def config(self):
         return self.db.execute("SELECT * FROM review_sync_config WHERE singleton = 1").fetchone()
@@ -60,20 +69,120 @@ class ReviewSyncStore:
             )
             return self.config()["installation_id"]
 
-    def activate(self, profile_id: str, origin: str):
+    def activate(self, profile_id: str, origin: str, *, restore: bool = False):
         self.installation_id()
         with write_transaction(self.db):
             config = self.config()
             if config["profile_id"]:
                 if (config["profile_id"], config["origin"]) != (profile_id, origin):
                     raise ValueError("当前词库已经绑定到另一个同步账户或服务地址。")
+                if config["restoring"]:
+                    # A replacement may have changed earlier pages since this computer last held the credential.
+                    self.db.execute("UPDATE review_sync_config SET restore_after = NULL WHERE singleton = 1")
                 return
             self.db.execute(
-                "UPDATE review_sync_config SET profile_id = ?, origin = ? WHERE singleton = 1",
-                (profile_id, origin),
+                "UPDATE review_sync_config SET profile_id = ?, origin = ?, restoring = ? WHERE singleton = 1",
+                (profile_id, origin, restore),
             )
-            for row in self.db.execute("SELECT * FROM learning_items"):
-                self.record_card(self.repository._learning_item(row))
+            if not restore:
+                self._queue_unlinked_cards()
+
+    def change_origin(self, expected, origin: str) -> None:
+        with write_transaction(self.db):
+            result = self.db.execute(
+                """UPDATE review_sync_config SET origin = ? WHERE singleton = 1 AND profile_id = ?
+                   AND installation_id = ? AND origin = ?""",
+                (origin, expected["profile_id"], expected["installation_id"], expected["origin"]),
+            )
+            if result.rowcount != 1:
+                raise ValueError("绑定已变更，请重新验证服务地址。")
+
+    def can_restore(self) -> bool:
+        config = self.config()
+        if config and config["profile_id"]:
+            return bool(config["restoring"])
+        return self.db.execute("SELECT 1 FROM learning_items LIMIT 1").fetchone() is None
+
+    def check_restore_available(self) -> None:
+        if not self.can_restore():
+            raise ValueError("请使用空白桌面词库恢复云端内容。")
+
+    def _queue_unlinked_cards(self):
+        for row in self.db.execute("""
+            SELECT learning_items.* FROM learning_items
+            LEFT JOIN review_sync_cards USING (item_key) WHERE review_sync_cards.item_key IS NULL
+        """).fetchall():
+            self.record_card(self.repository._learning_item(row))
+
+    def accept_restore_page(self, page: dict, *, expected_after: str | None) -> bool:
+        """Persist a recovery page and its continuation together so a restart can resume."""
+        with write_transaction(self.db):
+            config = self.config()
+            if not config["restoring"] or config["restore_after"] != expected_after:
+                return False
+            next_after = page["next_after"]
+            cards = page["cards"]
+            if next_after is not None and (
+                not cards or next_after == expected_after or next_after != cards[-1]["state"]["instance_id"]
+            ):
+                raise ValueError("云端恢复页无法继续，请重试。")
+            changed = False
+            for card in cards:
+                changed |= self._restore_card(card["state"], card["content"])
+            self.db.execute(
+                "UPDATE review_sync_config SET restoring = ?, restore_after = ? WHERE singleton = 1",
+                (next_after is not None, next_after),
+            )
+            if next_after is None:
+                self._queue_unlinked_cards()
+            return changed
+
+    def _restore_card(self, state: dict, content: dict) -> bool:
+        instance = state["instance_id"]
+        if self.db.execute("SELECT 1 FROM review_sync_cards WHERE instance_id = ?", (instance,)).fetchone():
+            return self._apply_state(state)
+        if self._has_pending(instance):
+            # This card was intentionally removed locally while recovery was in progress.
+            return False
+        word = content["word"]
+        key = self.repository.stable_key("word", word.casefold())
+        if self._card(key):
+            # Old cloud cards contain truncated display text. Preserve distinct instances with equal text.
+            key = self.repository.stable_key("restored-review", instance)
+        note = {"plain_explanation": content["explanation"]}
+        if content["sentence"]:
+            note["examples"] = [{"sentence": content["sentence"], "translation": content["translation"]}]
+        payload = {"dictionary": {"translations": content["meanings"]},
+                   "ai_note": note, "ai_note_scope": "word_only"}
+        schedule = ReviewSchedule(**state["schedule"])
+        staged = self.db.execute("SELECT * FROM learning_items WHERE item_key = ?", (key,)).fetchone()
+        if staged is None:
+            timestamp = schedule.last_reviewed_at if schedule.last_reviewed_at is not None else schedule.due_at
+            self.db.execute(
+                """INSERT INTO learning_items(
+                    item_key, source_text, query_kind, payload, source_language, target_language,
+                    created_at, updated_at, due_at
+                ) VALUES (?, ?, 'word', ?, 'en', 'zh-CN', ?, ?, ?)""",
+                (key, word, json.dumps(payload, ensure_ascii=False), timestamp, timestamp, schedule.due_at),
+            )
+        else:
+            local = self.repository._learning_item(staged)
+            merged = dict(local.payload)
+            if not card_fields(local, include_pdf=True)["meanings"]:
+                merged["dictionary"] = payload["dictionary"]
+            if "ai_note" not in merged:
+                merged["ai_note"] = note
+                merged["ai_note_scope"] = "word_only"
+            self.db.execute("UPDATE learning_items SET payload = ? WHERE item_key = ?",
+                            (json.dumps(merged, ensure_ascii=False), key))
+        self.db.execute(
+            "INSERT INTO review_sync_cards(item_key, instance_id, round_id) VALUES (?, ?, ?)",
+            (key, instance, state["round_id"]),
+        )
+        applied = self._apply_state(state)
+        if staged is not None:
+            self.repository._record_sync_card(key)
+        return applied
 
     def cursor(self):
         config = self.config()
@@ -112,6 +221,8 @@ class ReviewSyncStore:
             return
         card = self._card(item.item_key)
         if card is None:
+            if config["restoring"]:
+                return
             instance_id = round_id = str(uuid4())
             self.db.execute("INSERT INTO review_sync_cards(item_key, instance_id, round_id) VALUES (?, ?, ?)",
                             (item.item_key, instance_id, round_id))
@@ -161,11 +272,14 @@ class ReviewSyncStore:
             self.db.execute("UPDATE review_sync_config SET cursor = ? WHERE singleton = 1", (result["cursor"],))
             return changed
 
+    def _has_pending(self, instance_id: str) -> bool:
+        return self.db.execute(
+            "SELECT 1 FROM review_sync_outbox WHERE instance_id = ?", (instance_id,)
+        ).fetchone() is not None
+
     def _apply_state(self, state: dict) -> bool:
         instance_id = state["instance_id"]
-        if state["removed"] or self.db.execute(
-            "SELECT 1 FROM review_sync_outbox WHERE instance_id = ?", (instance_id,)
-        ).fetchone():
+        if self._has_pending(instance_id):
             return False
         card = self.db.execute(
             "SELECT * FROM review_sync_cards WHERE instance_id = ?", (instance_id,)
@@ -173,6 +287,9 @@ class ReviewSyncStore:
         if card is None or card["cloud_version"] >= state["version"]:
             return False
         item_key = card["item_key"]
+        if state["removed"]:
+            self.db.execute("DELETE FROM learning_items WHERE item_key = ?", (item_key,))
+            return True
         schedule = ReviewSchedule(**state["schedule"])
         self.db.execute(
             """UPDATE learning_items SET due_at = ?, interval_days = ?, streak = ?, lapses = ?,

@@ -18,6 +18,10 @@ from learning_assistant.storage.review_sync import ReviewSyncStore, write_transa
 
 
 PDF_ANNOTATION_COLORS = ("yellow", "green", "pink")
+_REVIEWABLE = """(
+    NOT EXISTS (SELECT 1 FROM review_sync_config WHERE restoring = 1)
+    OR EXISTS (SELECT 1 FROM review_sync_cards WHERE review_sync_cards.item_key = learning_items.item_key)
+)"""
 
 
 class LearningRepository:
@@ -387,8 +391,8 @@ class LearningRepository:
     ) -> list[LearningItem]:
         timestamp = int(time.time()) if now is None else int(now)
         rows = self._connection().execute(
-            """SELECT * FROM learning_items
-               WHERE due_at <= ? ORDER BY due_at, created_at LIMIT ?""",
+            f"""SELECT * FROM learning_items
+                WHERE due_at <= ? AND {_REVIEWABLE} ORDER BY due_at, created_at LIMIT ?""",
             (timestamp, max(1, int(limit))),
         ).fetchall()
         return [self._learning_item(row) for row in rows]
@@ -396,7 +400,7 @@ class LearningRepository:
     def due_learning_count(self, now: int | None = None) -> int:
         timestamp = int(time.time()) if now is None else int(now)
         row = self._connection().execute(
-            "SELECT COUNT(*) AS total FROM learning_items WHERE due_at <= ?", (timestamp,)
+            f"SELECT COUNT(*) AS total FROM learning_items WHERE due_at <= ? AND {_REVIEWABLE}", (timestamp,)
         ).fetchone()
         return int(row["total"])
 
@@ -412,7 +416,8 @@ class LearningRepository:
         timestamp = int(time.time()) if now is None else int(now)
         db = self._connection()
         with write_transaction(db):
-            row = db.execute("SELECT * FROM learning_items WHERE item_key = ?", (item_key,)).fetchone()
+            row = db.execute(f"SELECT * FROM learning_items WHERE item_key = ? AND {_REVIEWABLE}",
+                             (item_key,)).fetchone()
             if not row:
                 raise KeyError(item_key)
             current = self._learning_item(row)

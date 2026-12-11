@@ -1,6 +1,7 @@
 """Transactional persistence for one desktop and its linked WeChat account."""
 
 from hashlib import sha256
+import hmac
 import json
 import secrets
 from uuid import uuid4
@@ -40,6 +41,10 @@ pairs = Table(
     Column("account_id", ForeignKey("review_accounts.id")),
     Column("expires_at", BigInteger, nullable=False, index=True),
     Column("finished", Boolean, nullable=False),
+    Column("mode", String(8), server_default="bind", nullable=False),
+    Column("verification_code", String(6)),
+    Column("previous_installation_id", String(36)),
+    Column("previous_desktop_token_hash", String(64)),
 )
 cards = Table(
     "review_cards", metadata,
@@ -108,53 +113,100 @@ class ReviewStore:
             raise StoreError(401, "桌面端需要重新绑定")
         return account
 
-    def start_pair(self, installation: str) -> dict:
+    def start_pair(self, installation: str, mode: str) -> dict:
         code, secret = secrets.token_hex(6), secrets.token_urlsafe(32)
         self.db.execute(pairs.delete().where(pairs.c.expires_at <= self.now))
-        self.db.execute(pairs.insert().values(code_hash=token_hash(code), secret_hash=token_hash(secret),
-                                             installation_id=installation, expires_at=self.now + 300, finished=False))
+        self.db.execute(pairs.insert().values(
+            code_hash=token_hash(code), secret_hash=token_hash(secret), mode=mode,
+            installation_id=installation, expires_at=self.now + 300, finished=False,
+        ))
         return {"code": code, "secret": secret, "expires_in": 300}
 
-    def claim(self, account: str, code: str):
-        current = self.lock_account(account)
-        match = pairs.c.code_hash == token_hash(code.lower())
-        pair = self.db.execute(select(pairs).where(match, pairs.c.expires_at > self.now)).mappings().first()
+    def _active_pair(self, match):
+        return self.db.execute(select(pairs).where(match, pairs.c.expires_at > self.now)).mappings().first()
+
+    def _phone_pair(self, match, account):
+        pair = self._active_pair(match)
         if not pair or pair["account_id"] not in (None, account):
             raise StoreError(409, "配对码已使用或过期")
-        installation = pair["installation_id"]
-        if current["installation_id"] not in (None, installation):
-            raise StoreError(409, "此微信账户已关联另一个桌面词库")
-        owner = self.db.scalar(select(accounts.c.id).where(accounts.c.installation_id == installation))
-        if owner not in (None, account):
-            raise StoreError(409, "此桌面词库已经关联到微信账户")
-        if pair["account_id"] is None:
-            claimed = self.db.execute(update(pairs).where(match, pairs.c.account_id.is_(None))
-                                      .values(account_id=account)).rowcount
-            if not claimed:
-                raise StoreError(409, "配对码已使用或过期")
+        return pair
 
-    def finish_pair(self, secret: str) -> str:
-        digest = token_hash(secret)
-        match = pairs.c.secret_hash == digest
-        pair = self.db.execute(select(pairs).where(match, pairs.c.expires_at > self.now)).mappings().first()
+    @staticmethod
+    def _pair_details(pair, previous_installation: str | None) -> dict:
+        return {
+            "mode": pair["mode"],
+            "replaces_desktop": previous_installation not in (None, pair["installation_id"]),
+        }
+
+    def _pair_proposal(self, account: str, current, pair) -> dict:
+        if pair["account_id"] == account:
+            return self._pair_details(pair, pair["previous_installation_id"])
+        details = self._pair_details(pair, current["installation_id"])
+        if details["replaces_desktop"] and pair["mode"] != "restore":
+            raise StoreError(409, "此账户已有电脑绑定，请在新电脑上选择恢复云端词库")
+        owner = self.db.scalar(select(accounts.c.id).where(accounts.c.installation_id == pair["installation_id"]))
+        if owner not in (None, account):
+            raise StoreError(409, "此桌面词库已经关联到另一个账户")
+        return details
+
+    def inspect_pair(self, account: str, code: str) -> dict:
+        pair = self._phone_pair(pairs.c.code_hash == token_hash(code.lower()), account)
+        current = self.db.execute(select(accounts).where(accounts.c.id == account)).mappings().one()
+        return self._pair_proposal(account, current, pair)
+
+    def claim(self, account: str, code: str, confirm_replace: bool) -> dict:
+        current = self.lock_account(account)
+        match = pairs.c.code_hash == token_hash(code.lower())
+        pair = self._phone_pair(match, account)
+        details = self._pair_proposal(account, current, pair)
+        if pair["account_id"] == account:
+            return dict(details, verification_code=pair["verification_code"])
+        if details["replaces_desktop"] and not confirm_replace:
+            raise StoreError(409, "请在手机端确认替换旧电脑")
+        verification = f"{secrets.randbelow(1_000_000):06d}"
+        claimed = self.db.execute(update(pairs).where(match, pairs.c.account_id.is_(None)).values(
+            account_id=account, verification_code=verification,
+            previous_installation_id=current["installation_id"],
+            previous_desktop_token_hash=current["desktop_token_hash"],
+        )).rowcount
+        if not claimed:
+            raise StoreError(409, "配对码已使用或过期")
+        return dict(details, verification_code=verification)
+
+    def _desktop_pair(self, match):
+        pair = self._active_pair(match)
         if not pair:
             raise StoreError(410, "配对码已过期")
+        return pair
+
+    def pair_status(self, secret: str) -> dict:
+        pair = self._desktop_pair(pairs.c.secret_hash == token_hash(secret))
+        details = self._pair_details(pair, pair["previous_installation_id"])
+        return dict(details, claimed=pair["account_id"] is not None, verification_code=pair["verification_code"])
+
+    def finish_pair(self, secret: str, verification_code: str, expected_profile_id: str | None) -> str:
+        digest = token_hash(secret)
+        match = pairs.c.secret_hash == digest
+        pair = self._desktop_pair(match)
         if not pair["account_id"]:
-            raise StoreError(409, "等待手机确认配对")
+            raise StoreError(409, "请先在手机上确认配对")
         account = pair["account_id"]
+        if expected_profile_id is not None and account != expected_profile_id:
+            raise StoreError(409, "手机账号与本机已绑定的账号不一致")
         current = self.lock_account(account)
-        pair = self.db.execute(select(pairs).where(match)).mappings().first()
-        if not pair:
-            raise StoreError(410, "配对已失效")
-        installation = pair["installation_id"]
-        if current["installation_id"] not in (None, installation):
-            raise StoreError(409, "此微信账户已关联另一个桌面词库")
-        if pair["finished"] and current["desktop_token_hash"] != digest:
-            raise StoreError(410, "桌面凭证已撤销")
-        if not pair["finished"]:
-            self.db.execute(update(accounts).where(accounts.c.id == account)
-                            .values(desktop_token_hash=digest, installation_id=installation))
-            self.db.execute(update(pairs).where(match).values(finished=True))
+        pair = self._desktop_pair(match)
+        if not secrets.compare_digest(pair["verification_code"] or "", verification_code):
+            raise StoreError(409, "核对码不一致，请按手机上显示的内容重新输入")
+        if pair["finished"]:
+            if current["desktop_token_hash"] != digest:
+                raise StoreError(410, "桌面凭证已撤销")
+            return account
+        if (current["installation_id"], current["desktop_token_hash"]) != (
+                pair["previous_installation_id"], pair["previous_desktop_token_hash"]):
+            raise StoreError(409, "电脑绑定已发生变化，请重新生成配对码")
+        self.db.execute(update(accounts).where(accounts.c.id == account)
+                        .values(desktop_token_hash=digest, installation_id=pair["installation_id"]))
+        self.db.execute(update(pairs).where(match).values(finished=True))
         return account
 
     def revoke_desktop(self, account: str):
@@ -163,6 +215,28 @@ class ReviewStore:
         self.db.execute(pairs.delete().where(
             (pairs.c.account_id == account) | (pairs.c.installation_id == current["installation_id"])
         ))
+
+    def address_proof(self, profile: str, installation: str, origin: str, nonce: str) -> str:
+        digest = self.db.scalar(select(accounts.c.desktop_token_hash).where(
+            accounts.c.id == profile, accounts.c.installation_id == installation,
+        ))
+        if not digest:
+            raise StoreError(404, "新地址无法确认当前绑定")
+        message = json.dumps(["linguaspark-origin-v1", profile, installation, origin, nonce],
+                             ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        return hmac.digest(bytes.fromhex(digest), message, "sha256").hex()
+
+    def restore(self, account: str, after: str | None) -> dict:
+        page_size = 30
+        query = select(cards).where(cards.c.account_id == account, cards.c.removed.is_(False))
+        if after is not None:
+            query = query.where(cards.c.instance_id > after)
+        rows = self.db.execute(query.order_by(cards.c.instance_id).limit(page_size + 1)).mappings().all()
+        page = rows[:page_size]
+        return {
+            "cards": [{"state": self._state(row), "content": row["content"]} for row in page],
+            "next_after": page[-1]["instance_id"] if len(rows) > page_size else None,
+        }
 
     def _condition(self, account: str, instance: str):
         return (cards.c.account_id == account) & (cards.c.instance_id == instance)
