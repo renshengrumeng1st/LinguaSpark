@@ -55,6 +55,8 @@ class ReviewSyncDialog(QDialog):
         self.timer.timeout.connect(self.sync_now)
         self.pair_expiry = QTimer(self, singleShot=True)
         self.pair_expiry.timeout.connect(self._expire_pair)
+        self.pair_status_timer = QTimer(self, interval=1500)
+        self.pair_status_timer.timeout.connect(self._inspect_pair)
 
         config = client.store.config()
         origin = config["origin"] if config else None
@@ -71,15 +73,10 @@ class ReviewSyncDialog(QDialog):
         self.qr.hide()
         self.verification_display = QLabel()
         self.verification_display.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.verification = QLineEdit()
-        self.verification.setPlaceholderText("输入手机上显示的 6 位数字")
-        self.verification.setMaxLength(6)
-        self.verification.textChanged.connect(self._refresh_buttons)
         self.verification_panel = QWidget()
         verify_form = QFormLayout(self.verification_panel)
         verify_form.setContentsMargins(0, 0, 0, 0)
-        verify_form.addRow("电脑核对码", self.verification_display)
-        verify_form.addRow("手机核对码", self.verification)
+        verify_form.addRow("核对码", self.verification_display)
         self.verification_panel.hide()
 
         self.status = QLabel("生成配对码后，用手机扫码或手动输入。")
@@ -88,13 +85,12 @@ class ReviewSyncDialog(QDialog):
         self.generate = QPushButton("生成配对码")
         self.restore = QPushButton("恢复云端词库")
         self.copy_code = QPushButton("复制配对码")
-        self.inspect = QPushButton("查看核对码")
-        self.finish = QPushButton("完成绑定")
+        self.finish = QPushButton("数字一致，完成绑定")
+        self.finish.setAutoDefault(False)
         self.sync_button = QPushButton("立即同步")
         self.generate.clicked.connect(lambda: self._generate(restore=False))
         self.restore.clicked.connect(lambda: self._generate(restore=True))
         self.copy_code.clicked.connect(lambda: QApplication.clipboard().setText(self.code.text()))
-        self.inspect.clicked.connect(self._inspect_pair)
         self.finish.clicked.connect(self._finish_pair)
         self.sync_button.clicked.connect(self.sync_now)
 
@@ -108,7 +104,6 @@ class ReviewSyncDialog(QDialog):
         for button in (self.generate, self.restore, self.copy_code, self.sync_button):
             actions.addWidget(button)
         confirmation = QHBoxLayout()
-        confirmation.addWidget(self.inspect)
         confirmation.addWidget(self.finish)
         confirmation.addStretch()
         layout = QVBoxLayout(self)
@@ -129,9 +124,7 @@ class ReviewSyncDialog(QDialog):
         self.generate.setEnabled(idle)
         self.restore.setEnabled(idle and self.client.store.can_restore())
         self.change_address.setEnabled(idle and paired and not self.pair_secret)
-        self.inspect.setEnabled(idle and self.pair_secret is not None)
-        self.finish.setEnabled(idle and self.pair_secret is not None and bool(self.verification_display.text())
-                               and bool(re.fullmatch(r"[0-9]{6}", self.verification.text())))
+        self.finish.setEnabled(idle and self.pair_secret is not None and bool(self.verification_display.text()))
         self.copy_code.setEnabled(bool(self.code.text()))
         self.sync_button.setEnabled(idle and paired and not self.requires_pairing)
 
@@ -165,11 +158,11 @@ class ReviewSyncDialog(QDialog):
 
     def _clear_pair(self):
         self.pair_expiry.stop()
+        self.pair_status_timer.stop()
         self.pair_secret = None
         self.code.clear()
         self.qr.clear()
         self.qr.hide()
-        self.verification.clear()
         self.verification_display.clear()
         self.verification_panel.hide()
 
@@ -189,39 +182,40 @@ class ReviewSyncDialog(QDialog):
             self.qr.setPixmap(qr_pixmap(pair_qr_url(origin, pair["code"])))
             self.qr.show()
             self.pair_expiry.start(int(pair["expires_in"]) * 1000)
-            self.status.setText("在微信小程序内扫码，或用手机相机打开网页验证页。也可手动输入配对码。"
-                                "手机确认后，点「查看核对码」。")
+            self.pair_status_timer.start()
+            self.status.setText("用手机扫码或手动输入配对码。手机确认后会自动显示核对码。")
 
         self._start("正在生成配对码…", lambda: self.client.make_pair(origin, restore=restore), show_code)
 
     def _inspect_pair(self):
+        if not self.pair_secret or not self.isVisible():
+            return
         origin, secret = self.pair_origin, self.pair_secret
 
         def inspected(result):
             if self.pair_secret != secret:
                 return
             if not result["claimed"]:
-                self.status.setText("等待手机确认配对。")
+                self.status.setText("等待手机确认。请在手机上扫码或手动输入配对码。")
                 return
             code = result["verification_code"]
             if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
                 raise ValueError("同步服务未返回有效核对码。")
+            self.pair_status_timer.stop()
             self.verification_display.setText(code)
             self.verification_panel.show()
-            self.verification.setFocus()
-            hint = "请核对两端的数字，在此输入手机显示的数字。"
+            hint = "请对照手机上的六位数字。一致后，点「数字一致，完成绑定」。"
             if result["replaces_desktop"]:
                 hint += "完成后旧电脑的同步凭证将失效。"
             self.status.setText(hint)
 
-        self._start("正在检查手机确认状态…", lambda: self.client.pair_status(origin, secret), inspected)
+        self._start(None, lambda: self.client.pair_status(origin, secret), inspected)
 
     def _finish_pair(self):
-        origin, secret, restore = self.pair_origin, self.pair_secret, self.pair_restore
-        entered = self.verification.text()
-        if entered != self.verification_display.text():
-            self.status.setText("两端核对码不一致，请核对手机上显示的数字。")
+        code = self.verification_display.text()
+        if not self.pair_secret or not code:
             return
+        origin, secret, restore = self.pair_origin, self.pair_secret, self.pair_restore
 
         def paired(_result):
             self.requires_pairing = False
@@ -231,7 +225,7 @@ class ReviewSyncDialog(QDialog):
             self.sync_now()
 
         self._start("正在确认配对…",
-                    lambda: self.client.finish_pair(origin, secret, entered, restore=restore), paired)
+                    lambda: self.client.finish_pair(origin, secret, code, restore=restore), paired)
 
     def _change_origin(self):
         address, accepted = QInputDialog.getText(
@@ -267,4 +261,5 @@ class ReviewSyncDialog(QDialog):
         self.timer.stop()
         self.poll.stop()
         self.pair_expiry.stop()
+        self.pair_status_timer.stop()
         self.executor.shutdown(wait=False, cancel_futures=True)

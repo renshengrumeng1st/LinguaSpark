@@ -17,7 +17,7 @@
     <view wx:if="{{verificationCode}}" class="pair-verification">
       <view class="pair-label">六位核对码</view>
       <text class="verification-code" selectable="true">{{verificationCode}}</text>
-      <view>先在电脑端查看，两边一致时，把手机上的核对码输入电脑并完成绑定。</view>
+      <view>对照电脑上显示的六位数字，一致后在电脑完成绑定。</view>
       <view wx:if="{{restorePair}}">绑定后会恢复云端词卡和复习排期。</view>
     </view>
     <button class="quiet revoke-button" bindtap="revoke" disabled="{{busy}}">暂停电脑同步</button>
