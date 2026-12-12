@@ -100,3 +100,14 @@ class Restore(Message):
 
 class Login(Message):
     code: str = Field(min_length=1, max_length=256)
+
+
+class SessionSummary(Message):
+    id: UUID
+    created_at: Timestamp
+    expires_at: Timestamp
+    current: bool
+
+
+class SessionList(Message):
+    sessions: list[SessionSummary]

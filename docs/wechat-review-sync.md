@@ -15,7 +15,7 @@ python -m alembic -c sync_service/alembic.ini upgrade head
 python -m uvicorn sync_service.app:create_production_app --factory --host 127.0.0.1 --port 8000
 ```
 
-容器从仓库根目录构建。`docker build -f sync_service/Dockerfile -t linguaspark-review .`。部署时先在同一镜像里运行 Alembic 迁移，再启动 API。环境变量通过部署环境的密钥配置提供。通过 HTTPS 域名反代服务并配置数据库备份、约 1 MiB 的请求大小上限和登录、配对接口限流。`GET /health` 可用于检查数据库和迁移状态。
+容器从仓库根目录构建。`docker build -f sync_service/Dockerfile -t linguaspark-review .`。部署时先在同一镜像里运行 Alembic 迁移，再启动 API。环境变量通过部署环境的密钥配置提供。通过 HTTPS 域名反代服务，配置数据库备份和约 1 MiB 的请求大小上限。服务会对登录和配对请求限流。部署在反向代理后时，只信任该代理的转发头，以便服务识别实际请求来源。`GET /health` 可用于检查数据库和迁移状态。
 
 ## 配置微信小程序
 
@@ -37,9 +37,21 @@ python -m uvicorn sync_service.app:create_production_app --factory --host 127.0.
 - **换机或重装**。在空白电脑上点「恢复云端词库」，用同一个手机账户扫码并确认替换，然后完成双端核对。新电脑按页下载已同步的词卡和排期，恢复可在重启后继续。旧电脑里的 PDF 原文、历史日志和尚未上传的改动需要用本地备份保留。
 - 配对核对和恢复需要使用匹配版本的桌面、服务和手机应用。已有有效桌面凭证可继续用于日常同步。服务升级前执行 Alembic 迁移。
 
-## 用网页先验证
+## 部署网页并发放账号
 
-网页验证版和微信小程序使用相同的配对、到期查询、评分和同步接口。网页入口用单独生成的访问密钥登录。部署时为预览建立独立数据库，启动 `sync_service.browser:create_deployed_browser_app` 工厂，并在服务端设置 `LINGUASPARK_BROWSER_ACCESS_KEY`（至少 32 字符）。数据库环境变量与 Alembic 迁移命令沿用上文。反向代理可挂载在 `/linguaspark/`，转发时移除这一段路径。
+网页和微信小程序使用相同的配对、复习和同步接口。网页采用邀请制，每人领一枚独立的个人登录凭证。微信小程序按微信身份登录，两种身份分别管理。部署网页时启动 `sync_service.browser:create_deployed_browser_app` 工厂。数据库环境变量与 Alembic 迁移步骤沿用上文。反向代理可挂载在 `/linguaspark/`，转发时移除这一段路径。
+
+从旧版共享网页账号升级时，先停止旧版网页服务并备份数据库，然后执行迁移。如需保留共享账号原有词库，在启动新版服务前执行一次 `adopt-preview`，明确将旧词库交给一位使用者。这个操作保留词卡、排期和桌面绑定。旧共享会话和升级前未完成的配对码在迁移后失效。如果必须回退到旧版服务，需要使用与旧版匹配的迁移前数据库备份。
+
+```powershell
+python -m alembic -c sync_service/alembic.ini upgrade head
+python -m sync_service.account_admin adopt-preview preview-owner
+python -m sync_service.account_admin create tester-alice
+python -m sync_service.account_admin create tester-bob
+python -m uvicorn sync_service.browser:create_deployed_browser_app --factory --host 127.0.0.1 --port 8000
+```
+
+首次部署可直接从 `create` 开始。将命令输出的登录凭证分别交给对应使用者。网页「退出」会撤销当前登录会话，「登录会话」可逐个撤销其他会话。该会话尚未完成的配对也会失效。管理员可用 `python -m sync_service.account_admin rotate tester-alice` 换发凭证，或用 `python -m sync_service.account_admin revoke tester-alice` 停用网页登录。两项操作都会撤销该账号现有的手机和网页会话，桌面绑定与词库继续保留。
 
 桌面验证请用独立数据目录，因为同一份桌面词库只绑定一个同步服务与账户。从开发分支的工作树运行以下命令，将 Python 路径换成该项目现有的虚拟环境。这个变量只需为验证进程设置。
 

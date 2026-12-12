@@ -1,8 +1,7 @@
-"""A password-gated browser preview using the same pairing and review API."""
+"""Browser review surface using provisioned accounts and the shared review API."""
 
 import os
 from pathlib import Path
-import secrets
 import time
 
 from fastapi import Request
@@ -10,20 +9,10 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import create_engine
 
 from sync_service.app import configured_origins, create_app
-from sync_service.store import StoreError
 
 
-def create_browser_app(engine, access_key: str, *, now=time.time, allowed_origins=()):
-    if not 32 <= len(access_key) <= 256:
-        raise ValueError("LINGUASPARK_BROWSER_ACCESS_KEY must contain 32–256 characters")
-    expected = access_key.encode("utf-8")
-
-    def resolve_key(code: str) -> str:
-        if not secrets.compare_digest(code.encode("utf-8"), expected):
-            raise StoreError(401, "网页访问密钥不正确")
-        return "browser-preview"
-
-    app = create_app(engine, resolve_key, now=now, allowed_origins=allowed_origins)
+def create_browser_app(engine, *, now=time.time, allowed_origins=()):
+    app = create_app(engine, now=now, allowed_origins=allowed_origins)
 
     @app.middleware("http")
     async def response_headers(request: Request, call_next):
@@ -46,6 +35,6 @@ def create_deployed_browser_app():
     if not url.startswith("postgresql+psycopg://"):
         raise ValueError("LINGUASPARK_DATABASE_URL must use postgresql+psycopg")
     return create_browser_app(
-        create_engine(url, pool_pre_ping=True), os.environ["LINGUASPARK_BROWSER_ACCESS_KEY"],
+        create_engine(url, pool_pre_ping=True),
         allowed_origins=configured_origins(),
     )

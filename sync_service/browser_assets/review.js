@@ -4,6 +4,7 @@ const byId = (id) => document.getElementById(id);
 const buttons = Array.from(document.querySelectorAll("[data-rating]"));
 const sessionKey = "linguaspark.browser.session";
 const pairLinkKey = "linguaspark.browser.pair-link";
+const sessionTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
 let token = sessionStorage.getItem(sessionKey);
 let current = null;
 let revealed = false;
@@ -27,11 +28,9 @@ function render() {
   byId("total").textContent = total === null ? "待复习" : total + " 张待复习";
   byId("card").hidden = current === null;
   byId("empty").hidden = total !== 0;
-  if (current) {
-    byId("mode").textContent = current.cloze ? "例句挖空" : "回忆词义";
-    byId("front").textContent = current.front;
-    byId("answer").textContent = current.answer;
-  }
+  byId("mode").textContent = current ? (current.cloze ? "例句挖空" : "回忆词义") : "";
+  byId("front").textContent = current?.front ?? "";
+  byId("answer").textContent = current?.answer ?? "";
   byId("answer").hidden = !revealed;
   byId("ratings").hidden = !revealed;
   byId("reveal").hidden = revealed;
@@ -67,8 +66,17 @@ function loadPairLink() {
   }
 }
 
+function showSessions(open) {
+  byId("sessions").hidden = !open;
+  byId("sessions-toggle").setAttribute("aria-expanded", String(open));
+  if (!open) byId("session-list").replaceChildren();
+}
+
 function clearSession() {
   resetPairDetails();
+  showSessions(false);
+  byId("pair-code").value = "";
+  notice("status");
   token = null;
   sessionStorage.removeItem(sessionKey);
   current = null;
@@ -77,23 +85,24 @@ function clearSession() {
   retry = null;
 }
 
-async function request(path, body) {
+async function request(path, body, method = body === undefined ? "GET" : "POST") {
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = "Bearer " + token;
   const response = await fetch("./v1/" + path, {
-    method: body === undefined ? "GET" : "POST",
+    method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: "no-store",
     credentials: "omit",
   });
-  const result = response.status === 204 ? null : await response.json();
-  if (!response.ok) {
-    if (response.status === 401 && token) {
-      clearSession();
-      throw new Error("会话已失效，请重新进入。");
-    }
+  if (response.status === 401 && token) {
+    clearSession();
+    throw new Error("会话已失效，请重新进入。");
+  }
+  if (response.status === 204) return null;
+  const result = await response.json().catch(() => null);
+  if (!response.ok || result === null) {
     throw new Error(typeof result?.detail === "string" ? result.detail : "请求未完成，请重试。");
   }
   return result;
@@ -111,6 +120,41 @@ async function perform(action) {
   } finally {
     busy = false;
     render();
+  }
+}
+
+async function loadSessions() {
+  const result = await request("sessions");
+  const list = byId("session-list");
+  list.replaceChildren();
+  for (const session of result.sessions) {
+    const row = document.createElement("li");
+    const details = document.createElement("div");
+    const title = document.createElement("strong");
+    const time = document.createElement("p");
+    const created = sessionTime.format(session.created_at * 1000);
+    const expires = sessionTime.format(session.expires_at * 1000);
+    title.textContent = session.current ? "当前会话" : "其他会话";
+    time.textContent = `登录于 ${created} · ${expires} 到期`;
+    details.append(title, time);
+    row.append(details);
+    if (!session.current) {
+      const revoke = document.createElement("button");
+      revoke.type = "button";
+      revoke.className = "quiet";
+      revoke.textContent = "撤销";
+      revoke.setAttribute("aria-label", `撤销 ${created} 的登录会话`);
+      revoke.addEventListener("click", async () => {
+        await perform(async () => {
+          await request("sessions/" + encodeURIComponent(session.id), undefined, "DELETE");
+          row.remove();
+          notice("status", "已撤销该会话。");
+        });
+        if (token && !row.isConnected) byId("sessions-toggle").focus();
+      });
+      row.append(revoke);
+    }
+    list.append(row);
   }
 }
 
@@ -180,14 +224,24 @@ byId("cancel-replace").addEventListener("click", () => {
   resetPairDetails();
   byId("pair-code").focus();
 });
-byId("signout").addEventListener("click", () => {
-  sessionStorage.removeItem(pairLinkKey);
-  byId("pair-code").value = "";
-  clearSession();
-  notice("status");
-  notice("error");
-  render();
-  byId("access").focus();
+byId("sessions-toggle").addEventListener("click", () => {
+  const open = byId("sessions").hidden;
+  showSessions(open);
+  if (open) void perform(loadSessions);
+});
+byId("signout").addEventListener("click", async () => {
+  await perform(async () => {
+    notice("status");
+    try {
+      await request("logout", undefined, "POST");
+    } catch (error) {
+      if (token) throw error;
+    }
+    sessionStorage.removeItem(pairLinkKey);
+    clearSession();
+    notice("status", "已退出。");
+  });
+  if (!token) byId("access").focus();
 });
 byId("refresh").addEventListener("click", () => {
   notice("status");

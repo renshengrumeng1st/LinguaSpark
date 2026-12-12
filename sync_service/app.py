@@ -1,9 +1,9 @@
-"""FastAPI entry point for WeChat sign-in, pairing and review synchronization."""
+"""FastAPI entry point for account sign-in, pairing and review synchronization."""
 
 import logging
 import os
 import time
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -12,7 +12,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 
-from sync_service.protocol import AddressProof, Claim, Exchange, FinishPair, Login, Pair, PairCode, Rating, Restore
+from sync_service.protocol import (
+    AddressProof, Claim, Exchange, FinishPair, Login, Pair, PairCode, Rating, Restore, SessionList,
+)
+from sync_service.rate_limits import enforce_rate_limit
 from sync_service.store import ReviewStore, StoreError
 
 
@@ -20,7 +23,7 @@ def configured_origins() -> tuple[str, ...]:
     return tuple(value.strip() for value in os.getenv("LINGUASPARK_SYNC_ORIGINS", "").split(",") if value.strip())
 
 
-def create_app(engine, resolve_wechat_code, *, now=time.time, allowed_origins=()) -> FastAPI:
+def create_app(engine, resolve_wechat_code=None, *, now=time.time, allowed_origins=()) -> FastAPI:
     origins = frozenset(allowed_origins)
     app = FastAPI(title="LinguaSpark 复习同步", docs_url=None, redoc_url=None, openapi_url=None)
     bearer = HTTPBearer(auto_error=False)
@@ -29,6 +32,12 @@ def create_app(engine, resolve_wechat_code, *, now=time.time, allowed_origins=()
         if not credentials or not 20 <= len(credentials.credentials) <= 128:
             raise HTTPException(401, "请先登录或绑定设备")
         return credentials.credentials
+
+    def limits(group):
+        def check(request: Request):
+            enforce_rate_limit(engine, request, group, int(now()))
+
+        return [Depends(check)]
 
     @app.exception_handler(StoreError)
     async def store_error(_request: Request, exc: StoreError):
@@ -40,35 +49,56 @@ def create_app(engine, resolve_wechat_code, *, now=time.time, allowed_origins=()
             db.execute(text("SELECT 1 FROM review_accounts LIMIT 1"))
         return {"status": "ok"}
 
-    @app.post("/v1/login")
+    @app.post("/v1/login", dependencies=limits("login"))
     def login(message: Login):
+        if resolve_wechat_code is None:
+            with engine.begin() as db:
+                return {"token": ReviewStore(db, int(now())).login_web(message.code)}
+
         openid = resolve_wechat_code(message.code)
         with engine.begin() as db:
             return {"token": ReviewStore(db, int(now())).login(openid)}
 
-    @app.post("/v1/pairs")
+    @app.post("/v1/logout", status_code=204)
+    def logout(credential: str = Depends(token)):
+        with engine.begin() as db:
+            ReviewStore(db, int(now())).logout(credential)
+        return Response(status_code=204)
+
+    @app.get("/v1/sessions", response_model=SessionList)
+    def list_sessions(credential: str = Depends(token)):
+        with engine.begin() as db:
+            return {"sessions": ReviewStore(db, int(now())).list_sessions(credential)}
+
+    @app.delete("/v1/sessions/{session_id}", status_code=204)
+    def revoke_session(session_id: UUID, credential: str = Depends(token)):
+        with engine.begin() as db:
+            ReviewStore(db, int(now())).revoke_session(credential, str(session_id))
+        return Response(status_code=204)
+
+    @app.post("/v1/pairs", dependencies=limits("pair_create"))
     def pair(message: Pair):
         with engine.begin() as db:
             return ReviewStore(db, int(now())).start_pair(str(message.installation_id), message.mode)
 
-    @app.post("/v1/pairs/inspect")
+    @app.post("/v1/pairs/inspect", dependencies=limits("pair_claim"))
     def inspect_pair(message: PairCode, credential: str = Depends(token)):
         with engine.begin() as db:
             store = ReviewStore(db, int(now()))
             return store.inspect_pair(store.phone(credential), message.code)
 
-    @app.post("/v1/pairs/claim")
+    @app.post("/v1/pairs/claim", dependencies=limits("pair_claim"))
     def claim(message: Claim, credential: str = Depends(token)):
         with engine.begin() as db:
             store = ReviewStore(db, int(now()))
-            return store.claim(store.phone(credential), message.code, message.confirm_replace)
+            return store.claim(credential, message.code, message.confirm_replace)
 
-    @app.post("/v1/pairs/status")
+    @app.post("/v1/pairs/status", dependencies=limits("pair_status"))
     def pair_status(credential: str = Depends(token)):
         with engine.begin() as db:
             return ReviewStore(db, int(now())).pair_status(credential)
 
-    @app.post("/v1/pairs/finish")
+    @app.post("/v1/pairs/finish", dependencies=limits("pair_finish"))
     def finish(message: FinishPair, credential: str = Depends(token)):
         try:
             with engine.begin() as db:
@@ -83,10 +113,10 @@ def create_app(engine, resolve_wechat_code, *, now=time.time, allowed_origins=()
     def revoke(credential: str = Depends(token)):
         with engine.begin() as db:
             store = ReviewStore(db, int(now()))
-            store.revoke_desktop(store.phone(credential))
+            store.revoke_desktop(credential)
         return Response(status_code=204)
 
-    @app.post("/v1/desktop/address-proof")
+    @app.post("/v1/desktop/address-proof", dependencies=limits("address_proof"))
     def address_proof(message: AddressProof):
         if message.origin not in origins:
             raise StoreError(403, "服务未授权此同步地址")
@@ -119,11 +149,10 @@ def create_app(engine, resolve_wechat_code, *, now=time.time, allowed_origins=()
     def review(message: Rating, credential: str = Depends(token)):
         with engine.begin() as db:
             store = ReviewStore(db, int(now()))
-            account = store.phone(credential)
-            store.lock_account(account)
+            account, _ = store.lock_phone(credential)
             operation = f"linguaspark:{message.instance_id}:{message.round_id}:{message.rating.value}"
             event_id = str(uuid5(NAMESPACE_URL, operation))
-            return store.apply(account, dict(kind="review", event_id=event_id, **message.model_dump(mode="json")))
+            return store.apply(account["id"], dict(kind="review", event_id=event_id, **message.model_dump(mode="json")))
 
     return app
 

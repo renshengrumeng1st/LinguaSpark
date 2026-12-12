@@ -18,7 +18,10 @@ body { margin: 0; }
   gap: .65rem;
 }
 .header, .queue-heading { justify-content: space-between; }
-.header { margin-bottom: 1.7rem; }
+.header {
+  flex-wrap: wrap;
+  margin-bottom: 1.7rem;
+}
 .brand {
   color: #2f6a64;
   font-weight: 750;
@@ -88,6 +91,19 @@ input {
   letter-spacing: .17em;
   user-select: all;
 }
+.sessions { margin-bottom: 1.1rem; }
+.session-list { margin: .65rem 0 0; padding: 0; list-style: none; }
+.session-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .75rem;
+  padding: .75rem 0;
+}
+.session-list li + li { border-top: 1px solid #d6e6e1; }
+.session-list li:last-child { padding-bottom: 0; }
+.session-list p { color: #435e61; font-size: .875rem; }
+.session-list button { flex: none; }
 .queue-heading { color: #365958; margin-bottom: .55rem; }
 .flashcard { min-height: 18rem; display: flex; flex-direction: column; }
 .mode { color: #396963; font-size: .92rem; font-weight: 680; }

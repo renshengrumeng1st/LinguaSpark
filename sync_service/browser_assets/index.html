@@ -16,6 +16,7 @@
       </div>
       <div class="actions" id="toolbar" hidden>
         <button class="quiet" id="pair-toggle" aria-expanded="false" aria-controls="pairing">电脑配对</button>
+        <button class="quiet" id="sessions-toggle" aria-expanded="false" aria-controls="sessions">登录会话</button>
         <button class="text" id="signout">退出</button>
       </div>
     </header>
@@ -26,7 +27,7 @@
     <form id="login" method="post" class="surface login">
       <h2>进入复习</h2>
       <p id="pair-link-notice" hidden>已读取配对码，登录后可以继续。</p>
-      <label for="access">网页访问密钥</label>
+      <label for="access">个人访问密钥</label>
       <input id="access" type="password" name="access" required maxlength="256" autocomplete="current-password">
       <button class="primary" type="submit">进入</button>
     </form>
@@ -57,6 +58,11 @@
         <p>对照电脑上显示的六位数字，一致后在电脑完成绑定。</p>
         <p id="restore-pair" hidden>绑定后会恢复云端词卡和复习排期。</p>
       </section>
+    </section>
+
+    <section id="sessions" class="surface sessions" aria-labelledby="sessions-heading" hidden>
+      <h2 id="sessions-heading">登录会话</h2>
+      <ul id="session-list" class="session-list" role="list"></ul>
     </section>
 
     <section id="queue" hidden>

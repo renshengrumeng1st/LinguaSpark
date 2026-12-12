@@ -1,4 +1,4 @@
-"""Transactional persistence for one desktop and its linked WeChat account."""
+"""Transactional review storage shared by web and WeChat accounts."""
 
 from hashlib import sha256
 import hmac
@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from sqlalchemy import (
     BigInteger, Boolean, Column, ForeignKey, Index, JSON, MetaData, String, Table,
-    func, select, update,
+    UniqueConstraint, func, select, update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -27,12 +27,24 @@ accounts = Table(
     Column("desktop_token_hash", String(64), unique=True),
     Column("sequence", BigInteger, nullable=False),
 )
+web_members = Table(
+    "review_web_members", metadata,
+    Column("name", String(64), primary_key=True),
+    Column("account_id", ForeignKey("review_accounts.id"), nullable=False),
+    Column("login_key_hash", String(64)),
+    UniqueConstraint("account_id", name="uq_review_web_members_account"),
+    UniqueConstraint("login_key_hash", name="uq_review_web_members_key"),
+)
 sessions = Table(
     "review_phone_sessions", metadata,
     Column("token_hash", String(64), primary_key=True),
     Column("account_id", ForeignKey("review_accounts.id"), nullable=False),
     Column("expires_at", BigInteger, nullable=False, index=True),
+    Column("id", String(36), nullable=False),
+    Column("created_at", BigInteger, nullable=False),
+    UniqueConstraint("id", name="uq_review_phone_sessions_id"),
 )
+Index("idx_review_phone_sessions_account_expiry", sessions.c.account_id, sessions.c.expires_at)
 pairs = Table(
     "review_pairs", metadata,
     Column("code_hash", String(64), primary_key=True),
@@ -43,6 +55,7 @@ pairs = Table(
     Column("finished", Boolean, nullable=False),
     Column("mode", String(8), server_default="bind", nullable=False),
     Column("verification_code", String(6)),
+    Column("claim_session_id", String(36)),
     Column("previous_installation_id", String(36)),
     Column("previous_desktop_token_hash", String(64)),
 )
@@ -87,19 +100,69 @@ class ReviewStore:
         self.db.execute(insert(accounts).values(id=str(uuid4()), openid=openid, sequence=0)
                         .on_conflict_do_nothing(index_elements=[accounts.c.openid]))
         account = self.db.scalar(select(accounts.c.id).where(accounts.c.openid == openid))
+        return self._issue_session(account)
+
+    def login_web(self, key: str) -> str:
+        member = select(web_members.c.account_id).where(web_members.c.login_key_hash == token_hash(key))
+        account = self.db.scalar(member)
+        if account is None:
+            raise StoreError(401, "登录密钥无效")
+        self.lock_account(account)
+        # Key rotation and session issuance lock the account in the same order.
+        if self.db.scalar(member) != account:
+            raise StoreError(401, "登录密钥无效")
+        return self._issue_session(account)
+
+    def _issue_session(self, account: str) -> str:
         token = secrets.token_urlsafe(32)
         self.db.execute(sessions.delete().where(sessions.c.expires_at <= self.now))
-        self.db.execute(sessions.insert().values(token_hash=token_hash(token), account_id=account,
-                                                expires_at=self.now + 30 * 86400))
+        self.db.execute(sessions.insert().values(
+            id=str(uuid4()), token_hash=token_hash(token), account_id=account,
+            created_at=self.now, expires_at=self.now + 30 * 86400,
+        ))
         return token
 
-    def phone(self, token: str) -> str:
-        account = self.db.scalar(select(sessions.c.account_id).where(
+    def _phone_session(self, token: str):
+        session = self.db.execute(select(sessions.c.account_id, sessions.c.id).where(
             sessions.c.token_hash == token_hash(token), sessions.c.expires_at > self.now,
+        )).mappings().first()
+        if session is None:
+            raise StoreError(401, "登录已失效，请重新登录")
+        return session
+
+    def phone(self, token: str) -> str:
+        return self._phone_session(token)["account_id"]
+
+    def lock_phone(self, token: str):
+        session = self._phone_session(token)
+        account = self.lock_account(session["account_id"])
+        # Revocation can commit while this request waits for the account lock.
+        self._phone_session(token)
+        return account, session["id"]
+
+    def list_sessions(self, token: str) -> list[dict]:
+        account = self.phone(token)
+        digest = token_hash(token)
+        current = (sessions.c.token_hash == digest).label("current")
+        rows = self.db.execute(select(
+            sessions.c.id, sessions.c.created_at, sessions.c.expires_at, current,
+        ).where(
+            sessions.c.account_id == account, sessions.c.expires_at > self.now,
+        ).order_by(current.desc(), sessions.c.created_at.desc(), sessions.c.id)).mappings()
+        return [dict(row) for row in rows]
+
+    def logout(self, token: str) -> None:
+        try:
+            self.lock_phone(token)
+        except StoreError:
+            return
+        self.db.execute(sessions.delete().where(sessions.c.token_hash == token_hash(token)))
+
+    def revoke_session(self, token: str, session_id: str) -> None:
+        account, _ = self.lock_phone(token)
+        self.db.execute(sessions.delete().where(
+            sessions.c.account_id == account["id"], sessions.c.id == session_id,
         ))
-        if account is None:
-            raise StoreError(401, "微信登录已失效，请重新登录")
-        return account
 
     def lock_account(self, account: str):
         # Serialize changes and cursor reads per account. UPDATE also locks SQLite in integration tests.
@@ -129,6 +192,7 @@ class ReviewStore:
         pair = self._active_pair(match)
         if not pair or pair["account_id"] not in (None, account):
             raise StoreError(409, "配对码已使用或过期")
+        self._validate_pair_session(pair)
         return pair
 
     @staticmethod
@@ -154,8 +218,9 @@ class ReviewStore:
         current = self.db.execute(select(accounts).where(accounts.c.id == account)).mappings().one()
         return self._pair_proposal(account, current, pair)
 
-    def claim(self, account: str, code: str, confirm_replace: bool) -> dict:
-        current = self.lock_account(account)
+    def claim(self, token: str, code: str, confirm_replace: bool) -> dict:
+        current, session_id = self.lock_phone(token)
+        account = current["id"]
         match = pairs.c.code_hash == token_hash(code.lower())
         pair = self._phone_pair(match, account)
         details = self._pair_proposal(account, current, pair)
@@ -165,7 +230,7 @@ class ReviewStore:
             raise StoreError(409, "请在手机端确认替换旧电脑")
         verification = f"{secrets.randbelow(1_000_000):06d}"
         claimed = self.db.execute(update(pairs).where(match, pairs.c.account_id.is_(None)).values(
-            account_id=account, verification_code=verification,
+            account_id=account, verification_code=verification, claim_session_id=session_id,
             previous_installation_id=current["installation_id"],
             previous_desktop_token_hash=current["desktop_token_hash"],
         )).rowcount
@@ -173,10 +238,21 @@ class ReviewStore:
             raise StoreError(409, "配对码已使用或过期")
         return dict(details, verification_code=verification)
 
+    def _validate_pair_session(self, pair) -> None:
+        if pair["finished"] or pair["claim_session_id"] is None:
+            return
+        session = self.db.scalar(select(sessions.c.id).where(
+            sessions.c.id == pair["claim_session_id"], sessions.c.account_id == pair["account_id"],
+            sessions.c.expires_at > self.now,
+        ))
+        if session is None:
+            raise StoreError(410, "确认配对的手机会话已失效，请重新生成配对码")
+
     def _desktop_pair(self, match):
         pair = self._active_pair(match)
         if not pair:
             raise StoreError(410, "配对码已过期")
+        self._validate_pair_session(pair)
         return pair
 
     def pair_status(self, secret: str) -> dict:
@@ -196,7 +272,7 @@ class ReviewStore:
         current = self.lock_account(account)
         pair = self._desktop_pair(match)
         if not secrets.compare_digest(pair["verification_code"] or "", verification_code):
-            raise StoreError(409, "核对码不一致，请按手机上显示的内容重新输入")
+            raise StoreError(409, "核对码不一致，请重新核对两端显示的数字")
         if pair["finished"]:
             if current["desktop_token_hash"] != digest:
                 raise StoreError(410, "桌面凭证已撤销")
@@ -209,8 +285,9 @@ class ReviewStore:
         self.db.execute(update(pairs).where(match).values(finished=True))
         return account
 
-    def revoke_desktop(self, account: str):
-        current = self.lock_account(account)
+    def revoke_desktop(self, token: str):
+        current, _ = self.lock_phone(token)
+        account = current["id"]
         self.db.execute(update(accounts).where(accounts.c.id == account).values(desktop_token_hash=None))
         self.db.execute(pairs.delete().where(
             (pairs.c.account_id == account) | (pairs.c.installation_id == current["installation_id"])

@@ -3,6 +3,7 @@ import os
 from alembic import context
 from sqlalchemy import create_engine
 
+from sync_service import rate_limits  # Registers the rate-limit table on the shared metadata.
 from sync_service.store import metadata
 
 
