@@ -43,6 +43,19 @@
   font-size: 25rpx;
   font-weight: 650;
 }
+.service-origin {
+  display: block;
+  margin: 8rpx 0;
+  color: #234679;
+  font-size: 27rpx;
+  word-break: break-all;
+}
+.pair-instructions {
+  margin-bottom: 24rpx;
+  color: #526681;
+  font-size: 25rpx;
+  line-height: 1.55;
+}
 .pair-input {
   margin: 14rpx 0 22rpx;
   padding: 20rpx;

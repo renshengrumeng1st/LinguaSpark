@@ -8,6 +8,9 @@
   </view>
 
   <view wx:if="{{showPair}}" class="panel pair">
+    <view class="pair-label">电脑同步地址</view>
+    <text class="service-origin" user-select="true">{{serviceOrigin}}</text>
+    <view class="pair-instructions">在电脑端打开「手机复习同步」，填入上方地址并生成配对码。用下方按钮扫码，也可以手动输入。</view>
     <view class="pair-label">电脑配对码</view>
     <input class="pair-input" maxlength="12" value="{{code}}" bindinput="inputCode" disabled="{{busy}}" placeholder="输入电脑上显示的 12 位配对码" />
     <view class="pair-actions">

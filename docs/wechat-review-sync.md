@@ -19,10 +19,13 @@ python -m uvicorn sync_service.app:create_production_app --factory --host 127.0.
 
 ## 配置微信小程序
 
-1. 在微信公众平台配置小程序的合法 `request` 域名。把同一个 HTTPS 地址填入 `miniprogram/config.ts`。AppSecret 只配置在服务端。
-2. 用微信开发者工具导入 `miniprogram/`，选择实际 AppID。项目中的 `touristappid` 是占位值。启用项目配置里的 TypeScript 编译插件后，打开模拟器或真机预览。
-3. 电脑托盘打开「手机复习同步」，填入相同域名并生成配对码。小程序点「电脑同步」，扫描二维码或手动输入配对码。手机确认后，电脑会自动显示六位核对码。对照两端数字，一致后在电脑点「数字一致，完成绑定」。
-4. 在小程序查看待复习卡片并评分。打开电脑上的「立即同步」可看到新进度。待复习页面下拉可重新检查 10 分钟后到期的卡片。
+1. 在[微信公众平台注册小程序](https://mp.weixin.qq.com/wxopen/waregister?action=step1)，完成邮箱验证、主体信息和管理员扫码。按实际主体填写名称、头像、简介、服务类目与所需资质，按后台提示完成小程序备案。另在[腾讯云备案控制台](https://console.cloud.tencent.com/beian)核实 `zm123.online` 的 ICP 备案和接入状态。
+2. 在后台「开发设置」获取 AppID，AppSecret 只配置在服务端。当前部署使用独立的 `linguaspark-mini.service` 和 PostgreSQL 数据库。服务从仅 root 可读的 `/etc/linguaspark-mini/wechat.env` 读取上文的两个微信环境变量。配置后启动服务，将 Caddy 的 `/linguaspark-mini/*` 路径去掉前缀后转发到 `127.0.0.1:8767`。确认公网 `https://zm123.online/linguaspark-mini/health` 在证书校验开启时返回 200 和 `{"status":"ok"}`。
+3. 在小程序后台「开发设置 → 服务器域名」添加 `request` 合法域名 `https://zm123.online`。小程序的 `miniprogram/config.ts` 和电脑端同步地址都使用含路径的 `https://zm123.online/linguaspark-mini`。[微信网络配置要求](https://developers.weixin.qq.com/miniprogram/dev/framework/ability/network.html)
+4. 在仓库根目录首次运行 `npm --prefix miniprogram install`，每次修改后运行 `npm --prefix miniprogram run build`。用微信开发者工具导入 `miniprogram/dist/`，核对 AppID `wxe4185cb9ae2857c6` 与微信后台及服务端一致。该目录已包含编译后的 JavaScript、页面资源与项目配置，无需再启用 TypeScript 插件。保持域名和 HTTPS 证书校验开启。用管理员或开发者微信扫码预览，应直接显示「今日复习」，即使无法连接服务也能展开「电脑同步」。微信与网页的身份和词库独立，首次验证使用未绑定网页账号的桌面数据目录。
+5. 电脑托盘打开「手机复习同步」，填入含路径的同步地址并生成配对码。小程序点「电脑同步」，扫描二维码或手动输入配对码。手机确认后，电脑会自动显示六位核对码。对照两端数字，一致后在电脑点「数字一致，完成绑定」。
+6. 在小程序查看待复习卡片并评分。打开电脑上的「立即同步」可看到新进度。待复习页面下拉可重新检查 10 分钟后到期的卡片。
+7. 在开发者工具上传版本，在公众平台「版本管理」选择体验版，检查微信登录、首次同步和跨端评分。按后台检测结果和实际数据用途完善用户隐私保护指引，填写审核人员可复现的桌面配对和复习步骤。配对码只有 5 分钟有效，审核时需要现场生成。提交审核，通过后在「版本管理」发布，并用正式版再验证一次。
 
 ## 数据与冲突
 
@@ -69,6 +72,9 @@ Remove-Item Env:LINGUASPARK_DATA_DIR
 python -m pytest -q tests_v2/test_review_sync.py sync_service/tests
 npm --prefix miniprogram install
 npm --prefix miniprogram run typecheck
+npm --prefix miniprogram test
 ```
+
+小程序测试会重新构建 `dist/`，检查 `app.json` 声明的页面是否生成对应脚本和资源，并在 Node.js 中模拟微信登录成功、网络请求失败和打开配对面板。该测试不覆盖微信客户端渲染。预览和上传使用同一次成功构建的 `miniprogram/dist/`，切勿直接修改生成文件。
 
 HTTP 测试默认使用临时 SQLite。要验证 PostgreSQL，请在**专用于测试的数据库**运行同一套迁移，再将 `LINGUASPARK_TEST_DATABASE_URL` 指向该数据库。测试使用模拟微信身份交换。真机验证需使用项目 AppID、AppSecret 与已配置的 HTTPS 域名。不要对生产数据库执行测试。

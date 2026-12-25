@@ -43,6 +43,7 @@ Page({
     busy: false,
     loaded: false,
     showPair: false,
+    serviceOrigin: apiOrigin,
     code: "",
     verificationCode: "",
     restorePair: false,

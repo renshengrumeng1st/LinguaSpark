@@ -2,7 +2,9 @@
   "name": "linguaspark-wechat-review",
   "private": true,
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "node build.cjs",
+    "test": "npm run build && node --test startup.test.cjs"
   },
   "devDependencies": {
     "miniprogram-api-typings": "^5.0.0",

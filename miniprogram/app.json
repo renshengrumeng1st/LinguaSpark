@@ -9,6 +9,5 @@
     "backgroundColor": "#f0f5fb",
     "enablePullDownRefresh": true
   },
-  "style": "v2",
-  "lazyCodeLoading": "requiredComponents"
+  "style": "v2"
 }
