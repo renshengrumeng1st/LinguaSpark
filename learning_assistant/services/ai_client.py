@@ -69,6 +69,7 @@ class SSEContentParser:
         self.reasoning_chars = 0
         self.usage: dict[str, Any] = {}
         self.api_error = False
+        self._invalid_data = False
         self._data_lines: list[bytes] = []
 
     def observe(self, value: Any) -> None:
@@ -91,6 +92,8 @@ class SSEContentParser:
     def failure_message(self, text: str) -> str | None:
         if self.api_error:
             return "模型服务返回错误，请检查账户额度、模型权限或稍后重试。"
+        if self._invalid_data:
+            return "模型返回的数据格式异常，内容不完整。请重试或检查接口兼容性。"
         details = self.usage.get("completion_tokens_details")
         reasoning_tokens = details.get("reasoning_tokens", 0) if isinstance(details, dict) else 0
         if self.finish_reason == "length":
@@ -129,11 +132,17 @@ class SSEContentParser:
                 continue
             payload = b"\n".join(self._data_lines).strip()
             self._data_lines.clear()
-            if not payload or payload == b"[DONE]":
+            if not payload or payload == b"[DONE]" or self._invalid_data:
                 continue
+            # Never join tokens across a damaged Chat Completions data event.
+            # Keep the prefix for preview, but reject the entire result at finish.
             try:
-                value = json.loads(payload)
+                value = json.loads(payload.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
+                self._invalid_data = True
+                continue
+            if not isinstance(value, dict):
+                self._invalid_data = True
                 continue
             self.observe(value)
             text = extract_response_content(value)
