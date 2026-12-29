@@ -5,11 +5,10 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine
 
-from sync_service.account_admin import provision_account
 from sync_service.app import create_app
-from sync_service.store import ReviewStore, StoreError, accounts, metadata, sessions
+from sync_service.store import ReviewStore, metadata
 
 
 @pytest.fixture
@@ -23,13 +22,8 @@ def engine(tmp_path):
         db.dispose()
 
 
-def provision(engine, action, name):
-    with engine.begin() as db:
-        return provision_account(db, action, name)
-
-
-def auth(api, key):
-    value = api.post("/v1/login", json={"code": key}).raise_for_status().json()["token"]
+def auth(api, code):
+    value = api.post("/v1/login", json={"code": code}).raise_for_status().json()["token"]
     return {"Authorization": f"Bearer {value}"}
 
 
@@ -49,12 +43,9 @@ def attach_word(api, phone, word):
     return desktop
 
 
-def test_invited_users_have_independent_review_decks(engine):
-    alice_key = provision(engine, "create", f"alice-{uuid4().hex}")
-    bob_key = provision(engine, "create", f"bob-{uuid4().hex}")
-    with TestClient(create_app(engine, now=lambda: 1000)) as api:
-        assert api.post("/v1/login", json={"code": "arbitrary-user-supplied-key"}).status_code == 401
-        alice, bob = auth(api, alice_key), auth(api, bob_key)
+def test_wechat_users_have_independent_review_decks(engine):
+    with TestClient(create_app(engine, lambda code: code, now=lambda: 1000)) as api:
+        alice, bob = auth(api, str(uuid4())), auth(api, str(uuid4()))
         alice_pc = attach_word(api, alice, "apple")
         bob_pc = attach_word(api, bob, "pear")
         assert alice_pc != bob_pc
@@ -63,16 +54,15 @@ def test_invited_users_have_independent_review_decks(engine):
 
 
 def test_sessions_can_only_be_revoked_by_their_owner(engine):
-    alice_key = provision(engine, "create", f"alice-{uuid4().hex}")
-    bob_key = provision(engine, "create", f"bob-{uuid4().hex}")
-    with TestClient(create_app(engine, now=lambda: 1000)) as api:
-        alice, alice_other, bob = auth(api, alice_key), auth(api, alice_key), auth(api, bob_key)
+    alice_id, bob_id = str(uuid4()), str(uuid4())
+    with TestClient(create_app(engine, lambda code: code, now=lambda: 1000)) as api:
+        alice, alice_other, bob = auth(api, alice_id), auth(api, alice_id), auth(api, bob_id)
         active = api.get("/v1/sessions", headers=alice).raise_for_status().json()["sessions"]
         alice_second_id = next(item["id"] for item in active if not item["current"])
         assert len(active) == 2 and sum(item["current"] for item in active) == 1
         assert all(item["created_at"] == 1000 and item["expires_at"] == 1000 + 30 * 86400 for item in active)
-        bob_id = api.get("/v1/sessions", headers=bob).raise_for_status().json()["sessions"][0]["id"]
-        assert api.delete(f"/v1/sessions/{bob_id}", headers=alice).status_code == 204
+        bob_session = api.get("/v1/sessions", headers=bob).raise_for_status().json()["sessions"][0]["id"]
+        assert api.delete(f"/v1/sessions/{bob_session}", headers=alice).status_code == 204
         assert api.get("/v1/due", headers=bob).status_code == 200
         assert api.delete(f"/v1/sessions/{alice_second_id}", headers=alice).status_code == 204
         assert api.get("/v1/due", headers=alice_other).status_code == 401
@@ -82,29 +72,11 @@ def test_sessions_can_only_be_revoked_by_their_owner(engine):
         assert api.get("/v1/due", headers=alice).status_code == 401
 
 
-def test_rotation_and_revocation_remove_old_web_sessions_but_preserve_desktop(engine):
-    name = f"owner-{uuid4().hex}"
-    first_key = provision(engine, "create", name)
-    with TestClient(create_app(engine, now=lambda: 1000)) as api:
-        first = auth(api, first_key)
-        desktop = attach_word(api, first, "first")
-        replacement_key = provision(engine, "rotate", name)
-        assert api.post("/v1/login", json={"code": first_key}).status_code == 401
-        assert api.get("/v1/due", headers=first).status_code == 401
-        replacement = auth(api, replacement_key)
-        assert api.get("/v1/due", headers=replacement).json()["cards"][0]["front"] == "first"
-        provision(engine, "revoke", name)
-        assert api.get("/v1/due", headers=replacement).status_code == 401
-        assert api.post("/v1/login", json={"code": replacement_key}).status_code == 401
-        assert api.post("/v1/sync", headers=desktop, json={"cursor": 0, "operations": []}).status_code == 200
-
-
 def test_revoked_session_cannot_finish_its_pending_pair(engine):
-    name = f"owner-{uuid4().hex}"
-    key = provision(engine, "create", name)
-    with TestClient(create_app(engine, now=lambda: 1000)) as api:
-        active = auth(api, key)
-        other = auth(api, key)
+    user = str(uuid4())
+    with TestClient(create_app(engine, lambda code: code, now=lambda: 1000)) as api:
+        active = auth(api, user)
+        other = auth(api, user)
         pair = api.post("/v1/pairs", json={"installation_id": str(uuid4())}).raise_for_status().json()
         claim = api.post("/v1/pairs/claim", json={"code": pair["code"]}, headers=other).raise_for_status().json()
         listed = api.get("/v1/sessions", headers=active).raise_for_status().json()["sessions"]
@@ -117,52 +89,34 @@ def test_revoked_session_cannot_finish_its_pending_pair(engine):
         assert api.get("/v1/due", headers=active).status_code == 200
 
 
-def test_rotation_invalidates_pair_claim_waiting_for_the_account_lock(engine, monkeypatch):
-    name = f"owner-{uuid4().hex}"
-    key = provision(engine, "create", name)
+def test_logout_invalidates_pair_claim_waiting_for_the_account_lock(engine, monkeypatch):
     waiting_for_lock = Event()
     continue_claim = Event()
     original_lock = ReviewStore.lock_account
 
-    with TestClient(create_app(engine, now=lambda: 1000)) as api, ThreadPoolExecutor(max_workers=1) as pool:
-        active = auth(api, key)
+    app = create_app(engine, lambda code: code, now=lambda: 1000)
+    with TestClient(app) as api, ThreadPoolExecutor(max_workers=1) as pool:
+        active = auth(api, str(uuid4()))
         pair = api.post("/v1/pairs", json={"installation_id": str(uuid4())}).raise_for_status().json()
 
         def deferred_lock(store, account):
-            if store.now == 1000:
+            if not waiting_for_lock.is_set():
                 waiting_for_lock.set()
                 if not continue_claim.wait(12):
-                    raise RuntimeError("The concurrent test could not rotate the key")
+                    raise RuntimeError("The concurrent test could not log out")
             return original_lock(store, account)
 
         monkeypatch.setattr(ReviewStore, "lock_account", deferred_lock)
         request = pool.submit(api.post, "/v1/pairs/claim", json={"code": pair["code"]}, headers=active)
         try:
             assert waiting_for_lock.wait(10)
-            provision(engine, "rotate", name)
+            assert api.post("/v1/logout", headers=active).status_code == 204
         finally:
             continue_claim.set()
         assert request.result(timeout=10).status_code == 401
         desktop = {"Authorization": f"Bearer {pair['secret']}"}
         status = api.post("/v1/pairs/status", headers=desktop).raise_for_status().json()
         assert status["claimed"] is False
-
-
-def test_adopting_the_old_preview_account_keeps_profile_and_disables_shared_sessions(engine):
-    with engine.begin() as db:
-        old_token = ReviewStore(db, 1000).login("browser-preview")
-        profile = db.scalar(select(accounts.c.id).where(accounts.c.openid == "browser-preview"))
-    old_phone = {"Authorization": f"Bearer {old_token}"}
-    with TestClient(create_app(engine, now=lambda: 1000)) as api:
-        desktop = attach_word(api, old_phone, "preview")
-        new_key = provision(engine, "adopt-preview", f"adopted-{uuid4().hex}")
-        assert api.get("/v1/due", headers=old_phone).status_code == 401
-        assert api.get("/v1/due", headers=auth(api, new_key)).json()["cards"][0]["front"] == "preview"
-        assert api.post("/v1/sync", headers=desktop, json={"cursor": 0, "operations": []}).status_code == 200
-        with engine.begin() as db:
-            assert db.scalar(select(sessions.c.account_id).where(sessions.c.account_id == profile)) == profile
-        with pytest.raises(StoreError):
-            provision(engine, "adopt-preview", f"conflict-{uuid4().hex}")
 
 
 def test_wechat_login_still_uses_the_resolved_identity(engine):

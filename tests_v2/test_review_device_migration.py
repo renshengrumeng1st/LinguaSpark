@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from learning_assistant.core.settings import SecretStore
-from learning_assistant.services.review_sync import DEVICE_SECRET_KEY, ReviewSyncClient, SyncError, pair_qr_url
+from learning_assistant.services.review_sync import DEVICE_SECRET_KEY, ReviewSyncClient, SyncError, pair_qr_url, web_qr_url
 from learning_assistant.storage.learning_repository import LearningRepository
 
 
@@ -141,3 +141,11 @@ def test_pair_qr_contains_only_origin_and_short_code():
     )
     with pytest.raises(ValueError):
         pair_qr_url("https://sync.example/linguaspark", "desktop-token-must-not-appear")
+
+
+def test_web_qr_has_public_marker_but_only_fragment_carries_ticket():
+    ticket = "n" * 43
+    url = web_qr_url("https://sync.example/linguaspark/", ticket)
+    assert url.split("#") == ["https://sync.example/linguaspark/?open=scan", "scan=" + ticket]
+    with pytest.raises(ValueError):
+        web_qr_url("https://sync.example/linguaspark", "abcdef012345")

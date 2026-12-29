@@ -2,16 +2,16 @@
 
 const byId = (id) => document.getElementById(id);
 const buttons = Array.from(document.querySelectorAll("[data-rating]"));
-const sessionKey = "linguaspark.browser.session";
-const pairLinkKey = "linguaspark.browser.pair-link";
-const sessionTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
-let token = sessionStorage.getItem(sessionKey);
+let scanSession = null;
+let pendingScan = null;
+let opening = true;
+let refreshTimer;
+let waitingForSync = false;
 let current = null;
 let revealed = false;
 let retry = null;
 let busy = false;
 let total = null;
-let pendingReplacement = null;
 
 function notice(id, message = "") {
   const element = byId(id);
@@ -20,89 +20,58 @@ function notice(id, message = "") {
 }
 
 function render() {
-  byId("login").hidden = Boolean(token);
-  byId("pair-link-notice").hidden = !sessionStorage.getItem(pairLinkKey);
-  byId("toolbar").hidden = !token;
-  if (!token) showPairing(false);
-  byId("queue").hidden = !token;
-  byId("total").textContent = total === null ? "待复习" : total + " 张待复习";
+  byId("pairing").hidden = opening || Boolean(scanSession);
+  byId("toolbar").hidden = !scanSession;
+  byId("queue").hidden = !scanSession;
+  byId("total").textContent = total === null ? "正在加载" : total + " 张待复习";
   byId("card").hidden = current === null;
   byId("empty").hidden = total !== 0;
+  byId("empty-title").textContent = waitingForSync ? "正在等待电脑同步" : "当前没有到期词卡";
+  byId("empty-hint").textContent = waitingForSync
+    ? "请保持电脑端运行，词卡同步后会自动显示。"
+    : "如果电脑还有待复习的词卡，请在电脑上点「立即同步」，再刷新这里。";
   byId("mode").textContent = current ? (current.cloze ? "例句挖空" : "回忆词义") : "";
   byId("front").textContent = current?.front ?? "";
   byId("answer").textContent = current?.answer ?? "";
   byId("answer").hidden = !revealed;
   byId("ratings").hidden = !revealed;
   byId("reveal").hidden = revealed;
-  byId("pair-code").disabled = busy;
   for (const button of document.querySelectorAll("button")) {
     button.disabled = busy || Boolean(button.dataset.rating && retry && button.dataset.rating !== retry);
   }
 }
 
-function showPairing(open) {
-  byId("pairing").hidden = !open;
-  byId("pair-toggle").setAttribute("aria-expanded", String(open));
-}
-
-function resetPairDetails() {
-  pendingReplacement = null;
-  byId("confirm-replace").hidden = true;
-  byId("pair-verification").hidden = true;
-  byId("verification-code").textContent = "";
-}
-
-function loadPairLink() {
-  const incoming = /^#pair=([0-9a-f]{12})$/i.exec(location.hash);
-  if (incoming) {
-    sessionStorage.setItem(pairLinkKey, incoming[1].toLowerCase());
-    history.replaceState(history.state, "", location.pathname + location.search);
-  }
-  const code = sessionStorage.getItem(pairLinkKey);
-  if (/^[0-9a-f]{12}$/.test(code || "")) {
-    resetPairDetails();
-    byId("pair-code").value = code;
-    if (token) showPairing(true);
-  }
-}
-
-function showSessions(open) {
-  byId("sessions").hidden = !open;
-  byId("sessions-toggle").setAttribute("aria-expanded", String(open));
-  if (!open) byId("session-list").replaceChildren();
-}
-
 function clearSession() {
-  resetPairDetails();
-  showSessions(false);
-  byId("pair-code").value = "";
-  notice("status");
-  token = null;
-  sessionStorage.removeItem(sessionKey);
+  clearTimeout(refreshTimer);
+  waitingForSync = false;
+  scanSession = null;
   current = null;
   total = null;
   revealed = false;
   retry = null;
+  notice("status");
 }
 
-async function request(path, body, method = body === undefined ? "GET" : "POST") {
-  const headers = {};
+async function request(path, body) {
+  const headers = {"X-LinguaSpark": "web"};
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (token) headers.Authorization = "Bearer " + token;
+  if (scanSession) headers["X-LinguaSpark-Session"] = scanSession;
   const response = await fetch("./v1/" + path, {
-    method,
+    method: body === undefined ? "GET" : "POST",
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: "no-store",
-    credentials: "omit",
+    credentials: "same-origin",
+    redirect: "error",
   });
-  if (response.status === 401 && token) {
+  if (response.status === 401) {
     clearSession();
-    throw new Error("会话已失效，请重新进入。");
+    throw new Error("手机授权已失效或浏览器未保存授权，请重新扫码。");
   }
   if (response.status === 204) return null;
   const result = await response.json().catch(() => null);
   if (!response.ok || result === null) {
+    if (path === "web-scan" && response.status === 410) pendingScan = null;
     throw new Error(typeof result?.detail === "string" ? result.detail : "请求未完成，请重试。");
   }
   return result;
@@ -123,125 +92,22 @@ async function perform(action) {
   }
 }
 
-async function loadSessions() {
-  const result = await request("sessions");
-  const list = byId("session-list");
-  list.replaceChildren();
-  for (const session of result.sessions) {
-    const row = document.createElement("li");
-    const details = document.createElement("div");
-    const title = document.createElement("strong");
-    const time = document.createElement("p");
-    const created = sessionTime.format(session.created_at * 1000);
-    const expires = sessionTime.format(session.expires_at * 1000);
-    title.textContent = session.current ? "当前会话" : "其他会话";
-    time.textContent = `登录于 ${created} · ${expires} 到期`;
-    details.append(title, time);
-    row.append(details);
-    if (!session.current) {
-      const revoke = document.createElement("button");
-      revoke.type = "button";
-      revoke.className = "quiet";
-      revoke.textContent = "撤销";
-      revoke.setAttribute("aria-label", `撤销 ${created} 的登录会话`);
-      revoke.addEventListener("click", async () => {
-        await perform(async () => {
-          await request("sessions/" + encodeURIComponent(session.id), undefined, "DELETE");
-          row.remove();
-          notice("status", "已撤销该会话。");
-        });
-        if (token && !row.isConnected) byId("sessions-toggle").focus();
-      });
-      row.append(revoke);
-    }
-    list.append(row);
-  }
-}
-
 async function loadQueue() {
   const result = await request("due");
   current = result.cards[0] || null;
   total = result.total;
+  if (total) waitingForSync = false;
   revealed = false;
   retry = null;
 }
 
-async function claimPair(code, confirmReplace) {
-  const claim = await request("pairs/claim", { code, confirm_replace: confirmReplace });
-  if (!/^\d{6}$/.test(claim?.verification_code || "")) {
-    throw new Error("同步服务未返回有效的核对码，请重试。");
-  }
-  resetPairDetails();
-  sessionStorage.removeItem(pairLinkKey);
-  byId("pair-code").value = "";
-  byId("verification-code").textContent = claim.verification_code;
-  byId("restore-pair").hidden = claim.mode !== "restore";
-  byId("pair-verification").hidden = false;
-}
-
 byId("sync-address").textContent = new URL("./", location.href).href.replace(/\/$/, "");
-byId("login").addEventListener("submit", (event) => {
-  event.preventDefault();
+byId("signout").addEventListener("click", () => {
   void perform(async () => {
-    const key = byId("access");
-    token = (await request("login", { code: key.value.trim() })).token;
-    key.value = "";
-    sessionStorage.setItem(sessionKey, token);
-    loadPairLink();
-    await loadQueue();
-  });
-});
-byId("pair-toggle").addEventListener("click", () => {
-  const open = byId("pairing").hidden;
-  showPairing(open);
-  if (open) byId("pair-code").focus();
-});
-byId("pair-code").addEventListener("input", () => {
-  sessionStorage.removeItem(pairLinkKey);
-  resetPairDetails();
-});
-byId("pair-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const code = byId("pair-code").value.trim().toLowerCase();
-  if (!/^[0-9a-f]{12}$/.test(code)) return;
-  void perform(async () => {
-    notice("status");
-    resetPairDetails();
-    const intent = await request("pairs/inspect", { code });
-    if (intent.replaces_desktop) {
-      pendingReplacement = code;
-      byId("confirm-replace").hidden = false;
-    } else {
-      await claimPair(code, false);
-    }
-  });
-});
-byId("approve-replace").addEventListener("click", () => {
-  const code = pendingReplacement;
-  if (code) void perform(() => claimPair(code, true));
-});
-byId("cancel-replace").addEventListener("click", () => {
-  resetPairDetails();
-  byId("pair-code").focus();
-});
-byId("sessions-toggle").addEventListener("click", () => {
-  const open = byId("sessions").hidden;
-  showSessions(open);
-  if (open) void perform(loadSessions);
-});
-byId("signout").addEventListener("click", async () => {
-  await perform(async () => {
-    notice("status");
-    try {
-      await request("logout", undefined, "POST");
-    } catch (error) {
-      if (token) throw error;
-    }
-    sessionStorage.removeItem(pairLinkKey);
+    await request("web-logout", {});
     clearSession();
     notice("status", "已退出。");
   });
-  if (!token) byId("access").focus();
 });
 byId("refresh").addEventListener("click", () => {
   notice("status");
@@ -274,12 +140,76 @@ for (const button of buttons) {
     });
   });
 }
-window.addEventListener("hashchange", () => {
-  if (!busy) {
-    loadPairLink();
+
+function waitForFirstSync(remaining) {
+  clearTimeout(refreshTimer);
+  if (!waitingForSync || !remaining || !scanSession || total !== 0 || byId("error").textContent) {
+    waitingForSync = false;
     render();
+    return;
   }
+  refreshTimer = setTimeout(async () => {
+    await perform(loadQueue);
+    waitForFirstSync(remaining - 1);
+  }, 2000);
+}
+
+async function openDeck() {
+  if (busy) {
+    if (location.hash) setTimeout(openDeck, 250);
+    return;
+  }
+  // Only the non-secret marker travels in the request URL. The ticket stays in the fragment.
+  const url = new URL(location.href);
+  const link = /^#scan=([A-Za-z0-9_-]{43})(?:[?&].*)?$/.exec(url.hash);
+  const legacy = /^#pair=/i.test(url.hash);
+  const scanning = legacy || url.searchParams.get("open") === "scan" || /^#scan=/.test(url.hash);
+  if (link || scanning) {
+    history.replaceState(history.state, "", url.pathname);
+    clearSession();
+    pendingScan = link ? link[1] : null;
+  }
+  opening = true;
+  byId("retry-session").hidden = true;
+  notice("status", "正在打开词库…");
+  await perform(async () => {
+    if (legacy) throw new Error("这是旧版配对码。请退出旧版电脑端，用新版重新生成二维码。");
+    if (scanning && !link) throw new Error("扫码链接不完整，请用手机相机重新扫描电脑上的新二维码。");
+    if (pendingScan) {
+      const result = await request("web-scan", {ticket: pendingScan});
+      pendingScan = null;
+      scanSession = result.session_id;
+      waitingForSync = true;
+    } else {
+      scanSession = (await request("web-session")).session_id;
+    }
+    if (scanSession) await loadQueue();
+  });
+  opening = false;
+  notice("status");
+  byId("retry-session").hidden = !pendingScan && (scanning || Boolean(scanSession) || !byId("error").textContent);
+  waitForFirstSync(10);
+  render();
+}
+byId("retry-session").addEventListener("click", openDeck);
+window.addEventListener("hashchange", openDeck);
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) location.reload();
 });
-loadPairLink();
-render();
-if (token) void perform(loadQueue);
+async function checkAccess() {
+  if (document.hidden || !scanSession || busy) return;
+  const active = scanSession;
+  try {
+    const state = await request("web-session");
+    if (!busy && active === scanSession && state.session_id !== active) {
+      clearSession();
+      notice("error", "手机授权已失效，请重新扫码。");
+      render();
+    }
+  } catch {
+    // A network interruption does not revoke a session.
+  }
+}
+window.setInterval(checkAccess, 30000);
+document.addEventListener("visibilitychange", checkAccess);
+void openDeck();

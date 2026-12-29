@@ -15,59 +15,27 @@
         <h1>今日复习</h1>
       </div>
       <div class="actions" id="toolbar" hidden>
-        <button class="quiet" id="pair-toggle" aria-expanded="false" aria-controls="pairing">电脑配对</button>
-        <button class="quiet" id="sessions-toggle" aria-expanded="false" aria-controls="sessions">登录会话</button>
         <button class="text" id="signout">退出</button>
       </div>
     </header>
 
-    <p id="status" role="status" hidden></p>
+    <p id="status" role="status">正在打开词库…</p>
     <p id="error" role="alert" hidden></p>
-
-    <form id="login" method="post" class="surface login">
-      <h2>进入复习</h2>
-      <p id="pair-link-notice" hidden>已读取配对码，登录后可以继续。</p>
-      <label for="access">个人访问密钥</label>
-      <input id="access" type="password" name="access" required maxlength="256" autocomplete="current-password">
-      <button class="primary" type="submit">进入</button>
-    </form>
+    <button type="button" class="primary" id="retry-session" hidden>重新连接</button>
 
     <section id="pairing" class="surface pairing" hidden>
-      <h2>配对电脑</h2>
-      <p>在电脑托盘打开「手机复习同步」，填入这个地址并生成配对码，用手机相机扫描二维码或手动输入。</p>
-      <code id="sync-address"></code>
-      <form id="pair-form" method="post">
-        <label for="pair-code">电脑配对码</label>
-        <div class="pair-input">
-          <input id="pair-code" name="pair-code" autocapitalize="none" autocomplete="off" spellcheck="false"
-                 pattern="[0-9a-fA-F]{12}" minlength="12" maxlength="12" required>
-          <button class="primary" type="submit">确认配对</button>
-        </div>
-      </form>
-      <section id="confirm-replace" class="pair-check" aria-labelledby="replace-heading" hidden>
-        <h3 id="replace-heading">更换同步电脑</h3>
-        <p>完成绑定后，旧电脑将断开。云端词卡和复习进度会保留。</p>
-        <div class="actions">
-          <button type="button" class="primary" id="approve-replace">确认换机</button>
-          <button type="button" class="quiet" id="cancel-replace">取消换机</button>
-        </div>
-      </section>
-      <section id="pair-verification" class="pair-check" aria-labelledby="verification-heading" aria-live="polite" hidden>
-        <h3 id="verification-heading">六位核对码</h3>
-        <p id="verification-code" class="verification-code"></p>
-        <p>对照电脑上显示的六位数字，一致后在电脑完成绑定。</p>
-        <p id="restore-pair" hidden>绑定后会恢复云端词卡和复习排期。</p>
-      </section>
-    </section>
-
-    <section id="sessions" class="surface sessions" aria-labelledby="sessions-heading" hidden>
-      <h2 id="sessions-heading">登录会话</h2>
-      <ul id="session-list" class="session-list" role="list"></ul>
+      <h2>尚未连接电脑词库</h2>
+      <p>在新版电脑端打开「手机复习同步」，点击「生成二维码」，用微信扫一扫或手机相机扫码。</p>
+      <p>扫码后直接进入复习，无需确认。首次连接时请保持电脑端运行。</p>
+      <div class="address">
+        <span>电脑端同步地址</span>
+        <code id="sync-address"></code>
+      </div>
     </section>
 
     <section id="queue" hidden>
       <div class="queue-heading">
-        <p id="total"></p>
+        <p><span class="connected">已连接</span><span id="total"></span></p>
         <button class="text" id="refresh">刷新</button>
       </div>
       <section id="card" class="surface flashcard" aria-labelledby="front" hidden>
@@ -82,8 +50,8 @@
         </div>
       </section>
       <section id="empty" class="surface empty" hidden>
-        <h2>当前没有到期词卡</h2>
-        <p>首次使用请先配对电脑，等待词卡同步后再刷新。</p>
+        <h2 id="empty-title">当前没有到期词卡</h2>
+        <p id="empty-hint"></p>
       </section>
     </section>
   </main>

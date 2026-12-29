@@ -27,14 +27,6 @@ accounts = Table(
     Column("desktop_token_hash", String(64), unique=True),
     Column("sequence", BigInteger, nullable=False),
 )
-web_members = Table(
-    "review_web_members", metadata,
-    Column("name", String(64), primary_key=True),
-    Column("account_id", ForeignKey("review_accounts.id"), nullable=False),
-    Column("login_key_hash", String(64)),
-    UniqueConstraint("account_id", name="uq_review_web_members_account"),
-    UniqueConstraint("login_key_hash", name="uq_review_web_members_key"),
-)
 sessions = Table(
     "review_phone_sessions", metadata,
     Column("token_hash", String(64), primary_key=True),
@@ -102,25 +94,19 @@ class ReviewStore:
         account = self.db.scalar(select(accounts.c.id).where(accounts.c.openid == openid))
         return self._issue_session(account)
 
-    def login_web(self, key: str) -> str:
-        member = select(web_members.c.account_id).where(web_members.c.login_key_hash == token_hash(key))
-        account = self.db.scalar(member)
-        if account is None:
-            raise StoreError(401, "登录密钥无效")
-        self.lock_account(account)
-        # Key rotation and session issuance lock the account in the same order.
-        if self.db.scalar(member) != account:
-            raise StoreError(401, "登录密钥无效")
-        return self._issue_session(account)
-
-    def _issue_session(self, account: str) -> str:
-        token = secrets.token_urlsafe(32)
+    def _issue_session(self, account: str, *, scan=False) -> str:
+        token = ("scan." if scan else "") + secrets.token_urlsafe(32)
         self.db.execute(sessions.delete().where(sessions.c.expires_at <= self.now))
         self.db.execute(sessions.insert().values(
             id=str(uuid4()), token_hash=token_hash(token), account_id=account,
             created_at=self.now, expires_at=self.now + 30 * 86400,
         ))
         return token
+
+    def scan_session_id(self, token: str) -> str:
+        if not token.startswith("scan."):
+            raise StoreError(401, "请重新扫描电脑上的二维码")
+        return self._phone_session(token)["id"]
 
     def _phone_session(self, token: str):
         session = self.db.execute(select(sessions.c.account_id, sessions.c.id).where(
@@ -185,6 +171,75 @@ class ReviewStore:
         ))
         return {"code": code, "secret": secret, "expires_in": 300}
 
+    def start_web_link(self, installation: str, desktop_token: str | None) -> dict:
+        """Issue a one-use grant. The installation UUID alone never identifies an owner."""
+        owner = self.db.scalar(select(accounts.c.id).where(accounts.c.installation_id == installation))
+        if desktop_token:
+            if self.desktop(desktop_token) != owner:
+                raise StoreError(403, "电脑凭证与当前词库不匹配")
+        elif owner:
+            raise StoreError(409, "此词库已绑定，请使用原电脑生成二维码。")
+        ticket, secret = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        self.db.execute(pairs.delete().where(pairs.c.expires_at <= self.now))
+        if owner:
+            self.db.execute(pairs.delete().where(
+                pairs.c.mode == "web", pairs.c.account_id == owner, ~pairs.c.finished,
+            ))
+        self.db.execute(pairs.insert().values(
+            code_hash=token_hash(ticket), secret_hash=token_hash(secret), mode="web",
+            account_id=owner, installation_id=installation, finished=False, expires_at=self.now + 120,
+            previous_desktop_token_hash=token_hash(desktop_token) if desktop_token else None,
+        ))
+        return {"mode": "web", "ticket": ticket, "secret": secret, "expires_in": 120}
+
+    def redeem_web_link(self, ticket: str) -> str:
+        match = (pairs.c.mode == "web") & (pairs.c.code_hash == token_hash(ticket))
+        link = self._active_pair(match)
+        if not link or link["finished"]:
+            raise StoreError(410, "二维码已使用或过期，请在电脑上重新生成。")
+        # Lock existing decks before their grants, just like revocation and replacement.
+        owner = link["account_id"]
+        if owner:
+            current = self.lock_account(owner)
+            if (current["installation_id"] != link["installation_id"]
+                    or current["desktop_token_hash"] != link["previous_desktop_token_hash"]):
+                raise StoreError(410, "电脑绑定已变更，请重新扫码。")
+        else:
+            # A new deck is created only when its first QR is used. No login/member is provisioned.
+            owner = str(uuid4())
+            self.db.execute(accounts.insert().values(
+                id=owner, openid="deck:" + owner, sequence=0, installation_id=link["installation_id"],
+                desktop_token_hash=link["secret_hash"],
+            ))
+        claimed = self.db.execute(update(pairs).where(
+            match, ~pairs.c.finished, pairs.c.expires_at > self.now,
+        ).values(finished=True, account_id=owner)).rowcount
+        if not claimed:
+            raise StoreError(410, "二维码已使用或过期，请在电脑上重新生成。")
+        return self._issue_session(owner, scan=True)
+
+    def web_link_status(self, secret: str, *, cancel=False) -> dict:
+        digest = token_hash(secret)
+        match = (pairs.c.mode == "web") & (pairs.c.secret_hash == digest)
+        if cancel:
+            if self.db.execute(pairs.delete().where(match, ~pairs.c.finished)).rowcount:
+                return {"claimed": False}
+        link = self._active_pair(match)
+        if link and not link["finished"]:
+            return {"claimed": False}
+        # The original desktop may come back online after its redeemed ticket expired.
+        owner = self.db.scalar(select(accounts.c.id).where(accounts.c.desktop_token_hash == digest))
+        if not owner and link and link["finished"]:
+            owner = link["account_id"]
+        if not owner:
+            raise StoreError(410, "二维码已失效，请重新生成。")
+        return {"claimed": True, "profile_id": owner}
+
+    def revoke_web_access(self, desktop_token: str):
+        owner = self.desktop(desktop_token)
+        self.db.execute(sessions.delete().where(sessions.c.account_id == owner))
+        self.db.execute(pairs.delete().where(pairs.c.account_id == owner))
+
     def _active_pair(self, match):
         return self.db.execute(select(pairs).where(match, pairs.c.expires_at > self.now)).mappings().first()
 
@@ -239,6 +294,8 @@ class ReviewStore:
         return dict(details, verification_code=verification)
 
     def _validate_pair_session(self, pair) -> None:
+        if pair["mode"] == "web":
+            raise StoreError(409, "请使用网页版扫码入口")
         if pair["finished"] or pair["claim_session_id"] is None:
             return
         session = self.db.scalar(select(sessions.c.id).where(
