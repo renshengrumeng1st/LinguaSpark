@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -12,6 +11,7 @@ from PySide6.QtWidgets import (
 
 from learning_assistant.core.settings import SettingsStore
 from learning_assistant.domain.models import LearningItem, ReviewRating
+from learning_assistant.domain.review_cards import card_content, card_fields
 from learning_assistant.services.speech import SpeechProvider
 from learning_assistant.storage.learning_repository import LearningRepository
 from learning_assistant.ui.result_views import text_label
@@ -163,36 +163,7 @@ class ReviewDialog(QDialog):
 
     @staticmethod
     def _card_content(item: LearningItem) -> tuple[str, str, bool]:
-        dictionary = item.payload.get("dictionary", {})
-        note = item.payload.get("ai_note", {})
-        translations = dictionary.get("translations") or dictionary.get("definitions") or []
-        meanings = "\n".join(f"• {line}" for line in translations[:6])
-        explanation = str(note.get("plain_explanation", "")).strip()
-        examples = note.get("examples", []) if isinstance(note.get("examples", []), list) else []
-        example = examples[0] if examples and isinstance(examples[0], dict) else {}
-        sentence = str(example.get("sentence", "")).strip()
-        translation = str(example.get("translation", "")).strip()
-        source = item.payload.get("pdf_source")
-        if isinstance(source, dict) and isinstance(source.get("selected_text"), str) and source["selected_text"].strip():
-            sentence = source["selected_text"].strip()
-            translation = str(source.get("translation", translation)).strip()
-        # Alternate card types across successful reviews; a new card starts with meaning recall.
-        if item.streak % 2 == 1 and sentence:
-            pattern = re.compile(rf"\b{re.escape(item.source_text)}\b", re.IGNORECASE)
-            cloze = pattern.sub("____", sentence)
-            if cloze != sentence:
-                answer_parts = [item.source_text]
-                if meanings:
-                    answer_parts.append(meanings)
-                if translation:
-                    answer_parts.append(translation)
-                return cloze, "\n\n".join(answer_parts), True
-        answer_parts = [meanings or "暂无本地释义"]
-        if explanation:
-            answer_parts.append(explanation)
-        if sentence:
-            answer_parts.append(sentence + (f"\n{translation}" if translation else ""))
-        return item.source_text, "\n\n".join(answer_parts), False
+        return card_content(card_fields(item, include_pdf=True), item.streak)
 
     def _reveal(self) -> None:
         if not self.current:
@@ -205,9 +176,13 @@ class ReviewDialog(QDialog):
     def _rate(self, rating: ReviewRating) -> None:
         if not self.current or not self._answer_visible:
             return
-        self.repository.review_item(self.current.item_key, rating)
+        try:
+            self.repository.review_item(self.current.item_key, rating, expected=self.current)
+        except KeyError:
+            self.reload()
+        else:
+            self._show_next()
         self.queue_changed.emit()
-        self._show_next()
 
     def _speak(self) -> None:
         if not self.current:

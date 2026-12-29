@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>今日复习 · LinguaSpark</title>
+  <link rel="stylesheet" href="./review.css">
+  <script defer src="./review.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="header">
+      <div>
+        <span class="brand">LinguaSpark</span>
+        <h1>今日复习</h1>
+      </div>
+      <div class="actions" id="toolbar" hidden>
+        <button class="text" id="signout">退出</button>
+      </div>
+    </header>
+
+    <p id="status" role="status">正在打开词库…</p>
+    <p id="error" role="alert" hidden></p>
+    <button type="button" class="primary" id="retry-session" hidden>重新连接</button>
+
+    <section id="pairing" class="surface pairing" hidden>
+      <h2>尚未连接电脑词库</h2>
+      <p>在新版电脑端打开「手机复习同步」，点击「生成二维码」，用微信扫一扫或手机相机扫码。</p>
+      <p>扫码后直接进入复习，无需确认。首次连接时请保持电脑端运行。</p>
+      <div class="address">
+        <span>电脑端同步地址</span>
+        <code id="sync-address"></code>
+      </div>
+    </section>
+
+    <section id="queue" hidden>
+      <div class="queue-heading">
+        <p><span class="connected">已连接</span><span id="total"></span></p>
+        <button class="text" id="refresh">刷新</button>
+      </div>
+      <section id="card" class="surface flashcard" aria-labelledby="front" hidden>
+        <p class="mode" id="mode"></p>
+        <h2 id="front" tabindex="-1"></h2>
+        <p class="answer" id="answer" tabindex="-1" hidden></p>
+        <button class="primary reveal" id="reveal">显示答案</button>
+        <div class="ratings" id="ratings" hidden>
+          <button type="button" class="again" data-rating="again">不记得</button>
+          <button type="button" class="hard" data-rating="hard">模糊</button>
+          <button type="button" class="good" data-rating="good">记得</button>
+        </div>
+      </section>
+      <section id="empty" class="surface empty" hidden>
+        <h2 id="empty-title">当前没有到期词卡</h2>
+        <p id="empty-hint"></p>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

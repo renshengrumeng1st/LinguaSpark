@@ -1,0 +1,13 @@
+{
+  "pages": [
+    "pages/review/index"
+  ],
+  "window": {
+    "navigationBarTitleText": "LinguaSpark",
+    "navigationBarBackgroundColor": "#f0f5fb",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f0f5fb",
+    "enablePullDownRefresh": true
+  },
+  "style": "v2"
+}

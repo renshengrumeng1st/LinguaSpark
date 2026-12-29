@@ -1,0 +1,14 @@
+{
+  "description": "LinguaSpark 手机复习",
+  "appid": "wxe4185cb9ae2857c6",
+  "projectname": "LinguaSpark",
+  "compileType": "miniprogram",
+  "setting": {
+    "useCompilerPlugins": [],
+    "es6": false,
+    "enhance": false,
+    "minified": false
+  },
+  "miniprogramRoot": "dist/",
+  "libVersion": "3.18.1"
+}

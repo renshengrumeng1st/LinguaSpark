@@ -1,0 +1,50 @@
+<view class="page">
+  <view class="heading">
+    <view>
+      <view class="title">今日复习</view>
+      <view class="subheading" wx:if="{{loaded}}">{{total}} 张待复习</view>
+    </view>
+    <button class="quiet" bindtap="togglePair">电脑同步</button>
+  </view>
+
+  <view wx:if="{{showPair}}" class="panel pair">
+    <view class="pair-label">电脑同步地址</view>
+    <text class="service-origin" user-select="true">{{serviceOrigin}}</text>
+    <view class="pair-instructions">在电脑端打开「手机复习同步」，填入上方地址并生成配对码。用下方按钮扫码，也可以手动输入。</view>
+    <view class="pair-label">电脑配对码</view>
+    <input class="pair-input" maxlength="12" value="{{code}}" bindinput="inputCode" disabled="{{busy}}" placeholder="输入电脑上显示的 12 位配对码" />
+    <view class="pair-actions">
+      <button class="primary pair-button" bindtap="pair" disabled="{{busy || code.length !== 12}}">确认配对</button>
+      <button class="quiet pair-button" bindtap="scanPair" disabled="{{busy}}">扫描二维码</button>
+    </view>
+    <view wx:if="{{verificationCode}}" class="pair-verification">
+      <view class="pair-label">六位核对码</view>
+      <text class="verification-code" selectable="true">{{verificationCode}}</text>
+      <view>对照电脑上显示的六位数字，一致后在电脑完成绑定。</view>
+      <view wx:if="{{restorePair}}">绑定后会恢复云端词卡和复习排期。</view>
+    </view>
+    <button class="quiet revoke-button" bindtap="revoke" disabled="{{busy}}">暂停电脑同步</button>
+  </view>
+
+  <view wx:if="{{error}}" class="notice error" role="alert">{{error}}</view>
+  <view wx:if="{{feedback}}" class="notice" aria-live="polite">{{feedback}}</view>
+
+  <view wx:if="{{card}}" class="panel card">
+    <view class="card-label">{{card.cloze ? '例句挖空' : '回忆词义'}}</view>
+    <text class="prompt">{{card.front}}</text>
+    <view wx:if="{{revealed}}" class="answer"><text selectable="true">{{card.answer}}</text></view>
+    <button wx:if="{{!revealed}}" class="primary reveal" bindtap="reveal">显示答案</button>
+    <view wx:else class="rating">
+      <button class="grade again" bindtap="rate" data-rating="again" disabled="{{busy || (retry && retry !== 'again')}}">不记得</button>
+      <button class="grade hard" bindtap="rate" data-rating="hard" disabled="{{busy || (retry && retry !== 'hard')}}">模糊</button>
+      <button class="grade good" bindtap="rate" data-rating="good" disabled="{{busy || (retry && retry !== 'good')}}">记得</button>
+    </view>
+  </view>
+
+  <view wx:elif="{{loaded}}" class="panel empty">
+    <view class="empty-title">当前没有到期词卡</view>
+    <view class="subheading">在电脑端加入学习并同步后，词卡会在到期时出现。</view>
+    <button class="quiet refresh" bindtap="refresh" loading="{{busy}}">刷新待复习列表</button>
+  </view>
+  <button wx:else class="quiet refresh" bindtap="refresh" loading="{{busy}}">{{busy ? '正在获取词卡' : '重新获取词卡'}}</button>
+</view>
